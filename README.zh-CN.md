@@ -5,6 +5,7 @@
 独立、单账户、**严格只读**的自建 **QQ 邮箱 / Foxmail MCP 服务**，直接部署在你自己的 **Cloudflare Workers** 上，原生支持 **OAuth 2.1 + PKCE**。不经过任何第三方邮箱聚合器、外部邮件中转或邮件数据库，无需自备 VPS，可直接接入 **ChatGPT** 网页版/移动端。
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/henrymeihao/qq-mail-mcp)
+[![henrymeihao/qq-mail-mcp MCP server](https://glama.ai/mcp/servers/henrymeihao/qq-mail-mcp/badges/score.svg)](https://glama.ai/mcp/servers/henrymeihao/qq-mail-mcp)
 
 > 个人自用开源项目（[MITNC-1.0](./LICENSE)，provided as-is），欢迎自部署与按需修改，不承诺持续答疑或商业级支持。
 

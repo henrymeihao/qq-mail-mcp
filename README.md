@@ -7,6 +7,7 @@ A standalone, single-account, **strictly read-only** self-hosted **QQ Mail / Fox
 > 独立、单账户、严格只读的自建 QQ 邮箱 MCP（Cloudflare Workers + OAuth 2.1 + PKCE），免费层可跑、零邮件落盘，支持直接接入 ChatGPT。完整中文文档请查看 [README.zh-CN.md](./README.zh-CN.md)。
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/henrymeihao/qq-mail-mcp)
+[![henrymeihao/qq-mail-mcp MCP server](https://glama.ai/mcp/servers/henrymeihao/qq-mail-mcp/badges/score.svg)](https://glama.ai/mcp/servers/henrymeihao/qq-mail-mcp)
 
 > Personal open-source project ([MITNC-1.0](./LICENSE), provided as-is). Feel free to self-host or fork for personal use; no ongoing support or commercial warranty is promised.
 
@@ -189,6 +190,10 @@ npm run verify
 - **Privacy**: `observability` is disabled by default and the Worker never logs email bodies, request payloads, or secrets. Keep raw request logging disabled in production.
 
 ---
+
+## Glama MCP Directory
+
+Listed on [Glama MCP Servers](https://glama.ai/mcp/servers/henrymeihao/qq-mail-mcp), where you can browse the server's tool definitions, check its quality score, or inspect MCP servers online with [Glama MCP Inspector](https://glama.ai/mcp/inspector).
 
 ## References
 
