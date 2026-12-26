@@ -3,7 +3,7 @@
   "name": "qq-mail-mcp",
   "main": "src/index.js",
   "compatibility_date": "2026-12-20",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": true,
   "preview_urls": false,
   "observability": { "enabled": false },
@@ -19,6 +19,8 @@
   ],
   "ratelimits": [
     { "name": "OAUTH_REGISTER_LIMITER", "namespace_id": "1003", "simple": { "limit": 10, "period": 60 } },
-    { "name": "OAUTH_AUTHORIZE_LIMITER", "namespace_id": "1004", "simple": { "limit": 20, "period": 60 } }
+    { "name": "OAUTH_AUTHORIZE_LIMITER", "namespace_id": "1004", "simple": { "limit": 20, "period": 60 } },
+    { "name": "OAUTH_TOKEN_LIMITER", "namespace_id": "1013", "simple": { "limit": 60, "period": 60 } },
+    { "name": "MCP_LIMITER", "namespace_id": "1014", "simple": { "limit": 60, "period": 60 } }
   ]
 }

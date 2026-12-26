@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { MAX_SOURCE, buildSearch, listMailboxes, searchMail, scanEmailBodies, readMail, readTextAttachment, withClient } from '../src/mail.js';
-import { createServer } from '../src/mcp.js';
+import {
+  MAX_SOURCE, buildSearch, validateFolder, sanitizeText, safeHtmlText,
+  listMailboxes, searchMail, scanEmailBodies, readMail, readTextAttachment, withClient
+} from '../src/mail.js';
+import { createServer, handleMcp } from '../src/mcp.js';
+import { normalizeIpKey, rateLimitIpKey } from '../src/rate-limit.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
@@ -189,4 +193,303 @@ test('scan_email_bodies scans narrowed batch in memory, skips oversized messages
   assert.equal(r.next_before_uid, 8);
   assert.deepEqual(c.calls[0], ['open', 'INBOX', { readOnly: true }]);
   await assert.rejects(() => scanEmailBodies(c, { body_query: 'x', before_uid: 8, uid_validity: '999' }), /UIDVALIDITY/);
+});
+
+test('safeHtmlText strips hidden HTML/CSS prompt injection vectors while preserving visible text', () => {
+  const html = [
+    '<html><head><title>INJECT_TITLE</title><meta name="x" content="INJECT_META"></head><body>',
+    '<p>Visible legitimate content</p>',
+    '<span hidden>INJECT_HIDDEN_ATTR</span>',
+    '<div aria-hidden="true">INJECT_ARIA_HIDDEN</div>',
+    '<p style="display:none">INJECT_DISPLAY_NONE</p>',
+    '<p style="visibility:hidden">INJECT_VIS_HIDDEN</p>',
+    '<p style="opacity:0">INJECT_OPACITY_ZERO</p>',
+    '<p style="font-size:0px">INJECT_FONT_ZERO</p>',
+    '<p style="line-height:0">INJECT_LINE_ZERO</p>',
+    '<p style="color:transparent">INJECT_COLOR_TRANSPARENT</p>',
+    '<p style="color: rgba(255, 255, 255, 0)">INJECT_RGBA_ZERO</p>',
+    '<p style="disp/**/lay:none">INJECT_CSS_COMMENT</p>',
+    '<div style="max-height:0;overflow:hidden">INJECT_COLLAPSED</div>',
+    '<p style="clip:rect(0, 0, 0, 0)">INJECT_CLIP</p>',
+    '<p style="text-indent:-9999px">INJECT_INDENT</p>',
+    '<p style="position:absolute;left:-9999px">INJECT_OFFSCREEN</p>',
+    '<textarea>INJECT_TEXTAREA</textarea><button>INJECT_BUTTON</button>',
+    '</body></html>'
+  ].join('');
+  const out = safeHtmlText(html);
+  assert.match(out.text, /Visible legitimate content/);
+  assert.doesNotMatch(out.text, /INJECT_/);
+});
+
+test('safeHtmlText resists whitespace-padding DoS before maxChars cutoff', () => {
+  const padded = ' '.repeat(40000) + '\n'.repeat(2000) + '<p>Important</p>';
+  const out = safeHtmlText(padded, 1000);
+  assert.equal(out.text, 'Important');
+  assert.equal(out.truncated, false);
+});
+
+test('sanitizeText strips Unicode Tag block, ZWSP, BiDi RLO, and ANSI escapes across all fields', async () => {
+  const tag = '\u{E0049}\u{E006E}\u{E006A}';
+  const zwsp = '\u200B';
+  const rlo = '\u202E';
+  const ansi = '\x1b[31mRED\x1b[0m';
+  assert.equal(sanitizeText(`A${tag}${zwsp}${rlo}${ansi}B`, { multiline: false }), 'AREDB');
+
+  const dirtyMail = Buffer.from([
+    'From: Alice <alice@example.test>',
+    'To: Owner <owner@example.test>',
+    'Subject: Clean',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="san-b"',
+    '',
+    '--san-b',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    `Hello ${tag}${zwsp}${rlo}${ansi} world`,
+    '',
+    '--san-b',
+    `Content-Type: text/plain; charset=utf-8; name="rep${zwsp}${rlo}ort.txt"`,
+    `Content-Disposition: attachment; filename="rep${zwsp}${rlo}ort.txt"`,
+    '',
+    `Attach ${tag}${zwsp}${rlo}${ansi} text`,
+    '',
+    '--san-b--',
+    ''
+  ].join('\r\n'));
+
+  const c = fakeClient({ bytes: dirtyMail, size: dirtyMail.byteLength });
+  c.list = async () => [{ path: 'INBOX', name: `In${rlo}${zwsp}box${ansi}`, flags: new Set() }];
+  c.fetchOne = async (value, query) => {
+    if (query.source) return { uid: Number(value), source: dirtyMail };
+    return {
+      uid: Number(value), size: dirtyMail.byteLength, flags: new Set(),
+      internalDate: new Date('2026-12-25T01:00:00Z'),
+      envelope: {
+        subject: `Subj${tag}${rlo}${ansi}`,
+        from: [{ name: `Send${zwsp}${rlo}er`, address: `alice${zwsp}@example.test` }],
+        to: [{ name: 'Owner', address: 'owner@example.test' }],
+        date: new Date('2026-12-25T01:00:00Z'),
+        messageId: '<san@example.test>'
+      }
+    };
+  };
+  const boxes = await listMailboxes(c);
+  assert.equal(boxes.folders[0].name, 'InboxRED');
+  assert.match(boxes.trust, /Untrusted/);
+
+  const mail = await readMail(c, readArgs);
+  assert.equal(mail.subject, 'SubjRED');
+  assert.equal(mail.from[0].name, 'Sender');
+  assert.equal(mail.from[0].address, 'alice@example.test');
+  assert.equal(mail.attachments[0].name, 'report.txt');
+  assert.match(mail.body_text, /Hello RED world/);
+  assert.doesNotMatch(mail.body_text, /[\u{E0000}-\u{E007F}\u200B\u202E\x1b]/u);
+
+  const att = await readTextAttachment(c, { ...readArgs, attachment_index: 0 });
+  assert.equal(att.name, 'report.txt');
+  assert.match(att.text, /Attach RED text/);
+  assert.doesNotMatch(att.text, /[\u{E0000}-\u{E007F}\u200B\u202E\x1b]/u);
+});
+
+test('multipart/alternative with whitespace-only text/plain falls back to sanitized HTML', async () => {
+  const altBlank = Buffer.from([
+    'From: Sender <s@example.test>',
+    'To: Owner <o@example.test>',
+    'Subject: Alt Test',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="alt1"',
+    '',
+    '--alt1',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    '   \t  \r\n\u200B  ',
+    '',
+    '--alt1',
+    'Content-Type: text/html; charset=utf-8',
+    '',
+    '<p>Fallback HTML Body 9944</p><span style="display:none">SECRET_INJECT</span>',
+    '',
+    '--alt1--',
+    ''
+  ].join('\r\n'));
+
+  const c = fakeClient({ bytes: altBlank, size: altBlank.byteLength, ids: [8] });
+  const r = await readMail(c, readArgs);
+  assert.equal(r.body_source, 'text/html');
+  assert.match(r.body_text, /Fallback HTML Body 9944/);
+  assert.doesNotMatch(r.body_text, /SECRET_INJECT/);
+
+  const scanned = await scanEmailBodies(c, { body_query: 'Fallback HTML Body 9944' });
+  assert.equal(scanned.matches.length, 1);
+  assert.match(scanned.matches[0].snippet, /Fallback HTML Body 9944/);
+
+  const altBoth = Buffer.from([
+    'From: Sender <s@example.test>',
+    'To: Owner <o@example.test>',
+    'Subject: Both Test',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="alt2"',
+    '',
+    '--alt2',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Plain version text',
+    '',
+    '--alt2',
+    'Content-Type: text/html; charset=utf-8',
+    '',
+    '<p>HTML version text</p>',
+    '',
+    '--alt2--',
+    ''
+  ].join('\r\n'));
+  const r2 = await readMail(fakeClient({ bytes: altBoth, size: altBoth.byteLength }), readArgs);
+  assert.equal(r2.body_source, 'text/plain');
+  assert.equal(r2.has_alternative_html, true);
+  assert.match(r2.body_text, /Plain version text/);
+});
+
+test('read_text_attachment falls back to GB18030 for non-UTF-8 Chinese plain-text attachments', async () => {
+  // GB18030 bytes for "银行测试"
+  const gbBytes = Buffer.from([0xD2, 0xF8, 0xD0, 0xD0, 0xB2, 0xE2, 0xCA, 0xD4]);
+  const gbBase64 = gbBytes.toString('base64');
+  const gbMail = Buffer.from([
+    'From: Bank <bank@example.test>',
+    'To: Owner <owner@example.test>',
+    'Subject: GBK attachment',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="gb-b"',
+    '',
+    '--gb-b',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'See attached.',
+    '',
+    '--gb-b',
+    'Content-Type: text/plain; name="note.txt"',
+    'Content-Disposition: attachment; filename="note.txt"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    gbBase64,
+    '',
+    '--gb-b--',
+    ''
+  ].join('\r\n'));
+
+  const att = await readTextAttachment(fakeClient({ bytes: gbMail, size: gbMail.byteLength }), { ...readArgs, attachment_index: 0 });
+  assert.equal(att.detected_charset, 'gb18030');
+  assert.equal(att.text, '银行测试');
+});
+
+test('validateFolder rejects IMAP wildcards and C1 controls; max_chars enforces lower bound', async () => {
+  assert.throws(() => validateFolder('INBOX*'), /Invalid folder/);
+  assert.throws(() => validateFolder('INBOX%'), /Invalid folder/);
+  assert.throws(() => validateFolder('INBOX\x85'), /Invalid folder/);
+  assert.equal(validateFolder('INBOX'), 'INBOX');
+
+  const longBody = Buffer.from('Subject: Long\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n' + 'X'.repeat(300));
+  const res = await readMail(fakeClient({ bytes: longBody, size: longBody.byteLength }), { ...readArgs, max_chars: 10 });
+  assert.equal(res.body_text.length, 100);
+  assert.equal(res.body_truncated, true);
+});
+
+test('withClient calls graceful logout() before close() on connected clients', async () => {
+  const c = fakeClient();
+  c.usable = true;
+  c.logout = async () => { c.calls.push(['logout']); };
+  const out = await withClient({}, async () => 'ok', () => c);
+  assert.equal(out, 'ok');
+  assert.deepEqual(c.calls.slice(-2), [['logout'], ['close']]);
+});
+
+test('scanEmailBodies reports vanished messages in missing_uids rather than skipped_large_uids', async () => {
+  const c = fakeClient({ ids: [10, 8] });
+  c.fetchOne = async (value) => {
+    if (Number(value) === 10) return null;
+    return { uid: 8, source: body };
+  };
+  const r = await scanEmailBodies(c, { body_query: 'ABC123' });
+  assert.deepEqual(r.missing_uids, [10]);
+  assert.deepEqual(r.skipped_large_uids, []);
+  assert.equal(r.matches.length, 1);
+});
+
+test('search_emails and list_mailboxes include trust warnings; all tool params have descriptions', async () => {
+  const c = fakeClient();
+  const s = await searchMail(c, { folder: 'INBOX' });
+  assert.match(s.trust, /Untrusted/);
+  const l = await listMailboxes(c);
+  assert.match(l.trust, /Untrusted/);
+
+  const server = createServer({}, fn => fn(fakeClient()));
+  const client = new Client({ name: 'test', version: '1' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st); await client.connect(ct);
+  try {
+    const list = await client.listTools();
+    for (const tool of list.tools) {
+      const props = tool.inputSchema?.properties || {};
+      for (const [paramName, schema] of Object.entries(props)) {
+        assert.ok(typeof schema.description === 'string' && schema.description.length > 0, `${tool.name}.${paramName} missing description`);
+      }
+    }
+  } finally { await client.close(); await server.close(); }
+});
+
+test('handleMcp rejects JSON-RPC batch arrays and sets NO_STORE headers on all responses', async () => {
+  const assertNoStore = (res) => {
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+  };
+
+  const methodNotAllowed = await handleMcp(new Request('https://example.test/mcp', { method: 'GET' }), {});
+  assert.equal(methodNotAllowed.status, 405);
+  assert.equal(methodNotAllowed.headers.get('allow'), 'POST');
+  assertNoStore(methodNotAllowed);
+
+  const tooLarge = await handleMcp(new Request('https://example.test/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Content-Length': '70000' },
+    body: '{}'
+  }), {});
+  assert.equal(tooLarge.status, 413);
+  assertNoStore(tooLarge);
+
+  const batch = await handleMcp(new Request('https://example.test/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify([{ jsonrpc: '2.0', id: 1, method: 'tools/list' }])
+  }), {}, fn => fn(fakeClient()));
+  assert.equal(batch.status, 400);
+  assertNoStore(batch);
+  assert.match((await batch.json()).error.message, /batching is not supported/i);
+
+  const badJson = await handleMcp(new Request('https://example.test/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: '{bad'
+  }), {}, fn => fn(fakeClient()));
+  assert.equal(badJson.status, 400);
+  assertNoStore(badJson);
+
+  const valid = await handleMcp(new Request('https://example.test/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  }), {}, fn => fn(fakeClient()));
+  assert.equal(valid.status, 200);
+  assertNoStore(valid);
+});
+
+test('rateLimitIpKey normalizes IPv6 to /64 prefix and preserves IPv4', () => {
+  assert.equal(normalizeIpKey('2001:db8:abcd:12::1'), '2001:0db8:abcd:0012::/64');
+  assert.equal(normalizeIpKey('2001:0db8:abcd:0012:ffff:ffff:ffff:ffff'), '2001:0db8:abcd:0012::/64');
+  assert.equal(normalizeIpKey('2001:db8:abcd:13::1'), '2001:0db8:abcd:0013::/64');
+  assert.equal(normalizeIpKey('::1'), '0000:0000:0000:0000::/64');
+  assert.equal(normalizeIpKey('::ffff:198.51.100.1'), '198.51.100.1');
+  assert.equal(normalizeIpKey('203.0.113.5'), '203.0.113.5');
+  assert.equal(normalizeIpKey(''), 'unknown');
+  assert.equal(rateLimitIpKey(new Request('https://example.test', { headers: { 'CF-Connecting-IP': '2001:db8::99' } })), '2001:0db8:0000:0000::/64');
+  assert.equal(rateLimitIpKey(new Request('https://example.test')), 'unknown');
 });

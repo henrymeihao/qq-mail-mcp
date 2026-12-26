@@ -19,7 +19,7 @@
 - **针对 QQ 邮箱实战痛点专门优化**：
   - **`scan_email_bodies` 无状态按需正文扫描**：解决 QQ IMAP 忽略服务端全文 `TEXT`/`BODY` 检索的限制，先用日期/发件人/主题缩圈，再在 Worker 内存中按需扫描最多 20 封邮件正文（严格只读、跳过 >2 MiB 大邮件、随用随丢不落盘）。
   - **`read_text_attachment` HTML 附件安全提取**：除 TXT/CSV/ICS/Markdown/JSON（≤256 KiB）外，支持 `text/html` / `application/xhtml+xml` 附件（≤512 KiB，复用 `parse5` 剥离脚本、样式与外链转纯文本），适用于银行 HTML 电子结单等场景。
-- **端到端实测通过**：已在真实 Cloudflare Workers + ChatGPT 自定义 MCP（OAuth 2.1 + PKCE DCR）+ 真实 QQ 邮箱 IMAP 跑通全链路验收；本地 13/13 单测 + 15/15 workerd OAuth 集成测试 + 0 生产依赖已知漏洞。
+- **端到端实测通过**：已在真实 Cloudflare Workers + ChatGPT 自定义 MCP（OAuth 2.1 + PKCE DCR）+ 真实 QQ 邮箱 IMAP 跑通全链路验收；本地 24/24 单测 + 25/25 workerd OAuth 与限流集成测试 + 0 生产依赖已知漏洞。
 
 ---
 
@@ -179,18 +179,18 @@ npm ci
 npm run verify
 ```
 
-- `npm test`：纯合成邮件 fixture / mock IMAP 单元测试（13/13）。
+- `npm test`：纯合成邮件 fixture / mock IMAP 单元测试（24/24，涵盖提示注入清洗、隐藏 HTML/CSS 剥离、空白填充 DoS 防护、GB18030 附件回退、JSON-RPC 批处理拦截与 IPv6 `/64` 限流归一化）。
 - `npm run check`：Wrangler dry-run 打包检查，不在账户创建任何资源。
-- `npm run test:oauth`：在本地 Miniflare/workerd 上运行打包产物，验证 OAuth discovery、DCR、PKCE、scope、回调白名单、跨站校验、CSP 策略、所有者认证与 MCP 工具发现（15/15，不接触任何真实邮箱或凭证）。
+- `npm run test:oauth`：在本地 Miniflare/workerd 上运行打包产物，验证 OAuth discovery、RFC 9728 资源元数据、DCR 写 KV 前白名单与长度校验、PKCE、scope、防密钥探测/单次消费授权句柄、`AUTH_EPOCH` 吊销（`/mcp` 401 + refresh 吊销 grant）、以及按 IP/IPv6 `/64`/全局限流（25/25，不接触任何真实邮箱或凭证）。
 
 ---
 
 ## 撤销与安全运维
 
 - **暂停 QQ 邮箱访问**：在 QQ 邮箱撤销该专用授权码，或删除 Worker 的 `MAIL_AUTH_CODE` Secret。
-- **立即吊销所有已有 MCP Token**：将环境变量（或 `wrangler.local.jsonc`）中的 `AUTH_EPOCH` 递增（例如 `"1"` → `"2"`）后重新部署。
+- **立即吊销所有已有 MCP Token**：将环境变量（或 `wrangler.local.jsonc`）中的 `AUTH_EPOCH` 递增（例如 `"1"` → `"2"`）后重新部署。旧 token 访问 `/mcp` 会立即返回 `401 Unauthorized`（带 `WWW-Authenticate`），刷新 token 时会直接吊销对应 grant（`invalid_grant`）。
 - **所有者密钥泄露**：重新生成并更新 `OWNER_LOGIN_SECRET`，同时递增 `AUTH_EPOCH` 并重新部署。
-- **限流建议**：`/oauth/register` 为公开 DCR 端点，建议在 Cloudflare Dashboard 为 `/authorize`（POST）和 `/oauth/register` 配置免费 IP Rate Limiting 规则，并关注 Worker/KV 用量。
+- **内置限流**：`wrangler.jsonc` 已内置 Workers Rate Limiting 绑定（`OAUTH_REGISTER_LIMITER`、`OAUTH_AUTHORIZE_LIMITER`、`OAUTH_TOKEN_LIMITER`、`MCP_LIMITER`），开箱即对 `/oauth/register`、`/authorize`、`/oauth/token` 和 `/mcp` 执行按 IP（IPv6 `/64` 归一化）与全局限流；可按需再叠加 Cloudflare Dashboard WAF 规则并关注 Worker/KV 用量。
 - **日志与隐私**：`observability` 默认关闭，应用不打印邮件正文、请求体或凭证；不要在生产开启原始请求/响应采集。
 - **免责边界**：本项目为个人最小实现，并非经第三方安全审计的商业产品；请勿未经授权用于企业邮箱或他人邮箱。
 

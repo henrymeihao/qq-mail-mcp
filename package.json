@@ -3,6 +3,27 @@
   "version": "0.2.0",
   "description": "Self-hosted read-only QQ Mail MCP server on Cloudflare Workers with OAuth 2.1 + PKCE",
   "license": "LicenseRef-MITNC-1.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/henrymeihao/qq-mail-mcp.git"
+  },
+  "homepage": "https://github.com/henrymeihao/qq-mail-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/henrymeihao/qq-mail-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "qq-mail",
+    "foxmail",
+    "imap",
+    "cloudflare-workers",
+    "oauth2",
+    "read-only"
+  ],
   "cloudflare": {
     "bindings": {
       "PUBLIC_ORIGIN": {

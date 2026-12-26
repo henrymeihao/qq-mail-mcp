@@ -175,18 +175,18 @@ npm ci
 npm run verify
 ```
 
-- `npm test`: 13 unit tests with synthetic fixtures / mock IMAP.
+- `npm test`: 24 unit tests with synthetic fixtures / mock IMAP (including prompt-injection sanitization, hidden HTML/CSS stripping, whitespace-padding DoS resistance, GB18030 fallback, JSON-RPC batch rejection, and IPv6 `/64` rate-limit normalization).
 - `npm run check`: Wrangler dry-run bundle validation (touches no cloud resources).
-- `npm run test:oauth`: 15 integration tests running the bundled Worker inside local Miniflare/workerd (OAuth discovery, DCR, PKCE, scope enforcement, callback allowlist, CSRF/CSP checks, owner consent, and MCP tool discovery).
+- `npm run test:oauth`: 25 integration tests running the bundled Worker inside local Miniflare/workerd (OAuth discovery, RFC 9728 protected resource metadata, DCR pre-KV allowlist/size enforcement, PKCE, scope enforcement, consent handle consumption/anti-oracle checks, `AUTH_EPOCH` revocation on `/mcp` and refresh grants, and per-IP/IPv6-`/64`/global rate limits).
 
 ---
 
 ## Revocation & Security Operations
 
 - **Pause mailbox access**: Revoke the dedicated authorization code in QQ Mail, or delete the `MAIL_AUTH_CODE` Worker Secret.
-- **Revoke all existing MCP tokens immediately**: Increment `AUTH_EPOCH` (e.g. `"1"` → `"2"`) in Cloudflare Worker variables (or `wrangler.local.jsonc` + `npm run deploy:local`).
+- **Revoke all existing MCP tokens immediately**: Increment `AUTH_EPOCH` (e.g. `"1"` → `"2"`) in Cloudflare Worker variables (or `wrangler.local.jsonc` + `npm run deploy:local`). Existing `/mcp` tokens immediately receive `401 Unauthorized` with a `WWW-Authenticate` challenge, and refresh exchanges revoke the grant (`invalid_grant`).
 - **Owner secret compromised**: Rotate `OWNER_LOGIN_SECRET` and increment `AUTH_EPOCH`.
-- **Rate limiting**: `/oauth/register` is a public DCR endpoint; consider adding a free Cloudflare Dashboard IP Rate Limiting rule on `/oauth/register` and `POST /authorize`.
+- **Rate limiting**: Built-in Cloudflare Workers Rate Limiting bindings (`OAUTH_REGISTER_LIMITER`, `OAUTH_AUTHORIZE_LIMITER`, `OAUTH_TOKEN_LIMITER`, `MCP_LIMITER` in `wrangler.jsonc`) enforce per-IP (IPv6 `/64` normalized) and global limits on `/oauth/register`, `/authorize`, `/oauth/token`, and `/mcp` out of the box; you can optionally layer Cloudflare Dashboard WAF rules on top.
 - **Privacy**: `observability` is disabled by default and the Worker never logs email bodies, request payloads, or secrets. Keep raw request logging disabled in production.
 
 ---
