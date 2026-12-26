@@ -68,3 +68,42 @@ try {
   const body=(await call.json()).result;assert.ok(body.isError);assert.match(body.content[0].text,/not configured/);ok('missing mail secrets fails closed');
   console.log('OAuth integration: '+count+' checks passed');
 } finally {await mf.dispose();}
+
+// Verify native workerd IP rate limiting on /oauth/register and /authorize.
+const mfLimit=new Miniflare(convertV4MiniflareOptions({
+  modules: true, scriptPath: '.wrangler-build/index.js',
+  compatibilityDate:'2026-12-20',compatibilityFlags:['nodejs_compat'],
+  kvNamespaces:['OAUTH_KV'],
+  ratelimits:{
+    OAUTH_REGISTER_LIMITER:{namespace_id:'1003',simple:{limit:2,period:60}},
+    OAUTH_AUTHORIZE_LIMITER:{namespace_id:'1004',simple:{limit:2,period:60}},
+  },
+  bindings:{PUBLIC_ORIGIN:origin,OWNER_LOGIN_SECRET:secret,AUTH_EPOCH:'1',
+    ALLOWED_REDIRECT_ORIGINS:'https://chatgpt.com',ALLOWED_MCP_ORIGINS:'https://chatgpt.com',ALLOW_LOOPBACK_REDIRECTS:'false'}
+}));
+try {
+  const rlFetch=(path,init={})=>mfLimit.dispatchFetch(origin+path,{redirect:'manual',...init});
+  const rlReg=(ip)=>rlFetch('/oauth/register',{method:'POST',headers:{'Content-Type':'application/json','CF-Connecting-IP':ip},body:JSON.stringify({client_name:'RL test',redirect_uris:[redirect],token_endpoint_auth_method:'none',grant_types:['authorization_code','refresh_token'],response_types:['code']})});
+  const kv=await mfLimit.getKVNamespace('OAUTH_KV');
+  assert.notEqual((await rlFetch('/oauth/register',{method:'OPTIONS',headers:{'CF-Connecting-IP':'198.51.100.1'}})).status,429);
+  assert.equal((await rlReg('198.51.100.1')).status,201);
+  assert.equal((await rlReg('198.51.100.1')).status,201);
+  const keysBefore=(await kv.list()).keys.length;
+  const blockedReg=await rlReg('198.51.100.1');
+  assert.equal(blockedReg.status,429);
+  assert.equal(blockedReg.headers.get('retry-after'),'60');
+  assert.equal((await blockedReg.json()).error,'too_many_requests');
+  assert.equal((await kv.list()).keys.length,keysBefore,'blocked registration must not write KV');
+  assert.equal((await rlReg('198.51.100.2')).status,201);
+  ok('IP rate limit protects /oauth/register without KV writes');
+
+  assert.notEqual((await rlFetch('/authorize',{method:'GET',headers:{'CF-Connecting-IP':'198.51.100.9'}})).status,429);
+  assert.notEqual((await rlFetch('/authorize',{method:'POST',headers:{'CF-Connecting-IP':'198.51.100.9'}})).status,429);
+  const blockedAuth=await rlFetch('/authorize',{method:'POST',headers:{'CF-Connecting-IP':'198.51.100.9'}});
+  assert.equal(blockedAuth.status,429);
+  assert.equal(blockedAuth.headers.get('retry-after'),'60');
+  assert.equal((await rlFetch('/health',{headers:{'CF-Connecting-IP':'198.51.100.9'}})).status,200);
+  assert.equal((await rlFetch('/mcp',{method:'POST',headers:{'CF-Connecting-IP':'198.51.100.9'}})).status,401);
+  ok('IP rate limit protects /authorize while keeping /health and /mcp open');
+  console.log('Rate limit integration: all checks passed');
+} finally {await mfLimit.dispose();}

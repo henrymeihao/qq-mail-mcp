@@ -141,10 +141,33 @@ const apiHandler = {
     try { return await handleMcp(request, env); } catch { return new Response('MCP request failed safely', {status: 500,headers:NO_STORE}); }
   }
 };
+async function checkOAuthRateLimit(request, env, pathname) {
+  if (request.method === 'OPTIONS') return null;
+  const ip = request.headers.get('CF-Connecting-IP')?.trim() || 'unknown';
+  if (pathname === '/oauth/register' && env.OAUTH_REGISTER_LIMITER) {
+    const { success } = await env.OAUTH_REGISTER_LIMITER.limit({ key: 'qqmail:register:' + ip });
+    if (!success) {
+      return Response.json(
+        { error: 'too_many_requests', error_description: 'Too many client registration requests. Retry after 60 seconds.' },
+        { status: 429, headers: { ...NO_STORE, 'Retry-After': '60' } }
+      );
+    }
+  }
+  if (pathname === '/authorize' && env.OAUTH_AUTHORIZE_LIMITER) {
+    const { success } = await env.OAUTH_AUTHORIZE_LIMITER.limit({ key: 'qqmail:authorize:' + ip });
+    if (!success) {
+      return page('<h1>请求过于频繁</h1><p>授权请求次数过多，请 60 秒后重试。</p>', new Headers({ 'Retry-After': '60' }), 429);
+    }
+  }
+  return null;
+}
 export default {
   async fetch(request, env, ctx) {
     const origin = configuredOrigin(env);
-    if (!origin || new URL(request.url).origin !== origin || !env.OAUTH_KV) return new Response('Service not configured for this origin', {status:503,headers:NO_STORE});
+    const reqUrl = new URL(request.url);
+    if (!origin || reqUrl.origin !== origin || !env.OAUTH_KV) return new Response('Service not configured for this origin', {status:503,headers:NO_STORE});
+    const limited = await checkOAuthRateLimit(request, env, reqUrl.pathname);
+    if (limited) return limited;
     // Use Cloudflare's reviewed OAuth implementation for token issuance, PKCE,
     // discovery, registration, consent transaction and token validation.
     const provider = new OAuthProvider({

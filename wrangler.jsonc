@@ -16,5 +16,9 @@
   },
   "kv_namespaces": [
     { "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }
+  ],
+  "ratelimits": [
+    { "name": "OAUTH_REGISTER_LIMITER", "namespace_id": "1003", "simple": { "limit": 10, "period": 60 } },
+    { "name": "OAUTH_AUTHORIZE_LIMITER", "namespace_id": "1004", "simple": { "limit": 20, "period": 60 } }
   ]
 }
