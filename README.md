@@ -2,7 +2,7 @@
 
 独立、单账户、严格只读的自建 QQ 邮箱 MCP，直接部署在你自己的 Cloudflare Workers 上。不经过任何第三方邮箱聚合器、外部邮件中转或邮件数据库。
 
-> 个人自用开源项目（MIT License，provided as-is），欢迎自部署与按需修改，不承诺持续答疑或商业级支持。
+> 个人自用开源项目（MITNC-1.0 License，provided as-is），欢迎自部署与按需修改，不承诺持续答疑或商业级支持。
 
 ## 当前状态（v0.2.0）
 
@@ -151,4 +151,4 @@ npm run verify
 
 ## License
 
-[MIT](./LICENSE)
+[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE) (`LicenseRef-MITNC-1.0`)

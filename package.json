@@ -2,7 +2,7 @@
   "name": "qq-mail-mcp",
   "version": "0.2.0",
   "description": "Self-hosted read-only QQ Mail MCP server on Cloudflare Workers with OAuth 2.1 + PKCE",
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.0",
   "scripts": {
     "test": "node --test test/*.test.js",
     "check": "wrangler deploy --dry-run --outdir .wrangler-build",
