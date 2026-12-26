@@ -1,0 +1,10 @@
+node_modules/
+.wrangler/
+.wrangler-build/
+wrangler.local.jsonc
+wrangler.local.toml
+.dev.vars*
+.env*
+!.env.example
+*.zip
+.DS_Store
