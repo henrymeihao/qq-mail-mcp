@@ -3,6 +3,22 @@
   "version": "0.2.0",
   "description": "Self-hosted read-only QQ Mail MCP server on Cloudflare Workers with OAuth 2.1 + PKCE",
   "license": "LicenseRef-MITNC-1.0",
+  "cloudflare": {
+    "bindings": {
+      "PUBLIC_ORIGIN": {
+        "description": "Your Worker HTTPS origin without trailing slash or /mcp (e.g. https://qq-mail-mcp.<subdomain>.workers.dev)."
+      },
+      "MAIL_ADDRESS": {
+        "description": "Full QQ or Foxmail email address (e.g. name@qq.com)."
+      },
+      "MAIL_AUTH_CODE": {
+        "description": "16-char QQ Mail IMAP authorization code from QQ Mail Settings -> Account & Security -> Security Settings (NOT your QQ password)."
+      },
+      "OWNER_LOGIN_SECRET": {
+        "description": "High-entropy random secret (>=32 chars, e.g. `openssl rand -hex 32`) used only on your Worker's OAuth consent page."
+      }
+    }
+  },
   "scripts": {
     "test": "node --test test/*.test.js",
     "check": "wrangler deploy --dry-run --outdir .wrangler-build",

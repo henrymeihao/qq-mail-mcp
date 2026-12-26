@@ -1,0 +1,6 @@
+# Copy to .dev.vars for local `wrangler dev`, or configure as Cloudflare Worker Secrets in production.
+# Never commit real credentials to Git.
+
+MAIL_ADDRESS=your-account@qq.com
+MAIL_AUTH_CODE=your-16-char-qq-imap-auth-code
+OWNER_LOGIN_SECRET=replace-with-at-least-32-char-random-secret
