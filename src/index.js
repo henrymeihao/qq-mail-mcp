@@ -125,7 +125,7 @@ async function consent(request, env) {
 const publicHandler = {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
-    if (path === '/health' && request.method === 'GET') return Response.json({ status: 'ok', version: '0.1.2', mode: 'read-only' }, { headers: NO_STORE });
+    if (path === '/health' && request.method === 'GET') return Response.json({ status: 'ok', version: '0.2.0', mode: 'read-only' }, { headers: NO_STORE });
     if (path === '/authorize') {
       try { return await consent(request, env); } catch { return authError(); }
     }

@@ -1,6 +1,6 @@
 {
   "name": "qq-mail-mcp",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Self-hosted read-only QQ Mail MCP server on Cloudflare Workers with OAuth 2.1 + PKCE",
   "license": "MIT",
   "scripts": {

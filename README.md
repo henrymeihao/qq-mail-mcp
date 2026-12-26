@@ -4,14 +4,14 @@
 
 > 个人自用开源项目（MIT License，provided as-is），欢迎自部署与按需修改，不承诺持续答疑或商业级支持。
 
-## 当前状态（v0.1.2）
+## 当前状态（v0.2.0）
 
-- 已完成本地单测（11/11）、Wrangler 构建校验、本地 Miniflare/workerd OAuth 2.1 + MCP 集成测试（15/15）与生产依赖漏洞扫描（0 已知漏洞）。
-- 已完成真实 Cloudflare Workers + ChatGPT 自定义 MCP（OAuth 2.1 + PKCE DCR）+ 真实 QQ 邮箱 IMAP（`imap.qq.com:993` TLS）端到端只读验收：`list_mailboxes`（含中文文件夹名）、`search_emails`（历史日期范围、UID 分页、主题、发件人、未读过滤）、`read_email`（含历史邮件正文，不改变未读状态）均已实测通过。
-- v0.1.2 针对 QQ IMAP 实测行为做了两项关键兼容修复：
-  1. `keyword` 不再发送会被 QQ IMAP 静默忽略的 `TEXT` 指令，改为在同一次只读会话内自动展开为 `SUBJECT` / `FROM` / `TO` 三路 header `UID SEARCH` 并集去重（返回值明确标出 `keyword_scope: "headers_only"`）。
-  2. `read_email` 放宽 `RFC822.SIZE` 与 `BODY.PEEK[]` 字节数完全相等的过严校验（仍严格强制 5 MiB 上限与非空校验），避免因 QQ IMAP 元数据字节差引发误报读取失败。
-- 文本附件读取（`read_text_attachment`）及复杂中文关键词搜索表现仍建议按各自邮箱样本做针对性验证。
+- 已完成本地单测（13/13）、Wrangler 构建校验、本地 Miniflare/workerd OAuth 2.1 + MCP 集成测试（15/15）与生产依赖漏洞扫描（0 已知漏洞）。
+- 已完成真实 Cloudflare Workers + ChatGPT 自定义 MCP（OAuth 2.1 + PKCE DCR）+ 真实 QQ 邮箱 IMAP（`imap.qq.com:993` TLS）端到端只读验收：`list_mailboxes`（含中文文件夹名）、`search_emails`（历史日期范围、UID 分页、主题、发件人、关键词头检索、未读过滤）、`read_email`（含历史邮件正文，不改变未读状态）均已实测通过。
+- **v0.2.0 新增（依然保持纯 Cloudflare Workers、零邮件存储、零新增依赖）**：
+  1. **HTML 附件安全纯文本提取**：`read_text_attachment` 新增支持 `text/html` / `application/xhtml+xml` 附件（最高 512 KiB，自动识别常见中文/UTF-8 编码，复用 `parse5` 剥离脚本、样式与外链后输出纯文本），适用于银行 HTML 电子结单等场景。
+  2. **小范围按需正文扫描（`scan_email_bodies`）**：针对 QQ IMAP 不支持服务端全文 `TEXT`/`BODY` 搜索的限制，允许先用日期/发件人/主题缩小范围，再在 Worker 内存中按需扫描最多 20 封邮件正文（严格只读 `BODY.PEEK`，自动跳过 >2 MiB 大邮件，支持 `next_before_uid` 翻批，随用随丢不落盘）。
+- PDF、图片、压缩包等二进制附件及全量跨年正文全文索引不在本轻量版本范围内。
 
 ## 架构
 
@@ -31,7 +31,7 @@ Your Cloudflare Worker: qq-mail-mcp
 
 - 纯 Worker；无需常驻服务器、邮件缓存、Cron、D1 或 R2。
 - 仅 OAuth grant/client/consent 数据写入专用 KV。邮箱地址、QQ 授权码和所有者密钥全部使用 Cloudflare Worker Secrets，不写进代码、KV、模型或返回值。
-- 只有四个只读 MCP 工具，没有 SMTP、发信、删除、移动、标记已读等操作。
+- 只有五个只读 MCP 工具，没有 SMTP、发信、删除、移动、标记已读等操作。
 - 每次调用建立短连接，以 `EXAMINE` 只读模式打开文件夹；使用 `UID` 与 `UIDVALIDITY` 定位邮件，防止 UID 复用造成误读。
 - 不记录 IMAP 原始日志，不返回上游异常详情，不加载邮件中的远程图片或链接，不解析主动内容。
 - 默认仅允许 ChatGPT 的 HTTPS 回调域名；所有者必须在自己的 Worker 授权页输入独立随机密钥并批准。Cloudflare OAuth Provider 负责 token、PKCE、DCR 和浏览器绑定的 consent 事务。
@@ -43,10 +43,11 @@ Your Cloudflare Worker: qq-mail-mcp
 | --- | --- |
 | `list_mailboxes` | 列出可选 IMAP 文件夹 |
 | `search_emails` | 按关键词（自动匹配主题/发件人/收件人头，因 QQ IMAP 忽略服务端全文 `TEXT`/`BODY` 检索）、发/收件人、主题、日期与未读状态筛选；最新邮件优先，默认最近 90 天，指定 `since` 查历史 |
+| `scan_email_bodies` | 无状态按需正文扫描：先按日期/发件人/主题缩小候选范围，再在内存中只读扫描最多 20 封邮件正文并返回命中片段与 `next_before_uid` 翻批游标（零落盘、不改未读） |
 | `read_email` | 按 `folder` + `uid` + `uid_validity` 读取纯文本正文与附件元数据（不标记已读） |
-| `read_text_attachment` | 按附件序号读取小型 TXT/CSV/ICS/Markdown/JSON，不执行内容 |
+| `read_text_attachment` | 按附件序号读取小型 TXT/CSV/ICS/Markdown/JSON（≤256 KiB）或 HTML 附件（≤512 KiB，安全剥离脚本/样式/外链转纯文本） |
 
-单次搜索最多返回 25 封邮件，按 `next_before_uid` 和 `uid_validity` 翻页；原始单封邮件最大 5 MiB，正文最大 30,000 字符，文本附件最大 256 KiB。大型邮件、PDF、图片、压缩包不会被本版直接解析。HTML 邮件安全降级为纯文本；文本附件按 UTF-8 解码。
+单次搜索最多返回 25 封邮件，按 `next_before_uid` 和 `uid_validity` 翻页；`scan_email_bodies` 单次最多扫描 20 封（单封上限 2 MiB、单批总字节预算 10 MiB，超限自动跳过并汇报）；原始单封邮件最大 5 MiB，正文最大 30,000 字符。PDF、图片、压缩包等二进制附件不会被本版解析。
 
 ## 本地验证
 

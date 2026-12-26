@@ -61,7 +61,7 @@ try {
   assert.equal(init.status,200,await init.clone().text());assert.equal((await init.json()).result.serverInfo.name,'qq-mail-mcp');ok('authenticated MCP initialize');
   const tools=await postJSON('/mcp',{jsonrpc:'2.0',id:3,method:'tools/list'},authenticated);
   assert.equal(tools.status,200,await tools.clone().text());const listed=(await tools.json()).result.tools;
-  assert.equal(listed.length,4);assert.ok(listed.every(t=>t.annotations.readOnlyHint));ok('four read-only tools exposed');
+  assert.equal(listed.length,5);assert.ok(listed.every(t=>t.annotations.readOnlyHint));ok('five read-only tools exposed');
   const crossOrigin=await postJSON('/mcp',{jsonrpc:'2.0',id:4,method:'tools/list'},{...authenticated,Origin:'https://evil.example.test'});
   assert.equal(crossOrigin.status,403);ok('cross-origin MCP request rejected');
   const call=await postJSON('/mcp',{jsonrpc:'2.0',id:5,method:'tools/call',params:{name:'list_mailboxes',arguments:{}}},authenticated);

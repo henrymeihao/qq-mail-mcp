@@ -1,5 +1,17 @@
 # Verification Log
 
+## v0.2.0 — 2026-12-26
+
+### New capabilities (zero storage, zero new dependencies)
+- Added safe HTML attachment plain-text extraction to `read_text_attachment` (`text/html` & `application/xhtml+xml`, up to 512 KiB, charset detection for UTF-8 / GB18030 / GBK / Big5 / Latin-1, parsed via `parse5` with scripts/styles/remote resources dropped and table cells space-separated).
+- Added stateless bounded read-only `scan_email_bodies` tool to search body-only terms within a narrowed date/header candidate batch (up to 20 emails per call, 2 MiB per email, 10 MiB batch budget, `BODY.PEEK[]` only, returns snippets + `next_before_uid` cursor without storing email data).
+
+### Automated checks
+- `npm test`: 13/13 passed (including HTML attachment sanitization, PDF rejection, bounded body scan, Chinese substring match, oversized skip, and UIDVALIDITY pagination guards).
+- `npm run check`: Wrangler 4.177.0 deployment dry-run passed.
+- `npm run test:oauth`: 15/15 passed in local `workerd` / Miniflare (verifying all 5 read-only tools exposed).
+- `npm audit --omit=dev`: 0 known vulnerabilities.
+
 ## v0.1.2 — 2026-12-26
 
 ### Fixes for live QQ Mail IMAP behavior
