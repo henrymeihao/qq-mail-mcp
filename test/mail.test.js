@@ -38,8 +38,9 @@ function fakeClient({readOnly = true, size = body.length, validity = 123n, bytes
 }
 const readArgs = {folder:'INBOX',uid:8,uid_validity:'123'};
 test('search supports dates, field matching, default history window and UID pagination', () => {
-  const q = buildSearch({keyword:'flight', unread_only:true, before_uid:9,since:'2026-12-01',before:'2027-01-01'});
-  assert.equal(q.text,'flight');
+  const q = buildSearch({keyword:'flight', subject:'booking', unread_only:true, before_uid:9,since:'2026-12-01',before:'2027-01-01'});
+  assert.equal(q.text,undefined);
+  assert.equal(q.subject,'booking');
   assert.equal(q.seen,false);
   assert.equal(q.deleted,false);
   assert.equal(q.uid,'1:8');
@@ -47,6 +48,26 @@ test('search supports dates, field matching, default history window and UID pagi
   assert.throws(()=>buildSearch({since:'2026-02-30'}));
   assert.throws(()=>buildSearch({keyword:'text\r\nEXPUNGE'}));
   assert.throws(()=>buildSearch({before:'2026-01-01',since:'2026-02-01'}));
+});
+test('keyword expands to separate SUBJECT/FROM/TO UID searches without IMAP TEXT', async () => {
+  const c = fakeClient();
+  c.search = async (query, options) => {
+    c.calls.push(['search', query, options]);
+    if (query.subject === 'HSBC') return [10, 4];
+    if (query.from === 'HSBC') return [7, 4];
+    if (query.to === 'HSBC') return [];
+    return [999];
+  };
+  const r = await searchMail(c, { folder: 'INBOX', keyword: 'HSBC', limit: 2 });
+  assert.deepEqual(r.messages.map(m => m.uid), [10, 7]);
+  assert.equal(r.matches_in_current_range, 3);
+  assert.equal(r.next_before_uid, 7);
+  assert.equal(r.keyword_scope, 'headers_only');
+  assert.deepEqual(r.keyword_fields, ['subject', 'from', 'to']);
+  const searches = c.calls.filter(x => x[0] === 'search').map(x => x[1]);
+  assert.equal(searches.length, 3);
+  assert.ok(searches.every(q => q.text === undefined));
+  await assert.rejects(() => searchMail(c, { keyword: 'x', subject: 'a', from: 'b', to: 'c' }), /Omit keyword/);
 });
 test('list excludes unselectable folders', async () => {
   const r = await listMailboxes(fakeClient()); assert.deepEqual(r.folders.map(f=>f.path),['INBOX']);
@@ -86,11 +107,14 @@ test('reads synthetic body and attachment metadata, with no mutating operation',
   const attachment = await readTextAttachment(c,{...readArgs,attachment_index:0});
   assert.match(attachment.text,/Test booking ref ABC123/);
 });
-test('oversized and inconsistent messages are rejected, not silently parsed', async () => {
+test('oversized and empty messages are rejected while minor RFC822.SIZE drift is tolerated', async () => {
   const c=fakeClient({size:MAX_SOURCE+1});
   await assert.rejects(()=>readMail(c,readArgs),/5 MiB/);
   assert.equal(c.calls.filter(x=>x[0]==='fetchOne').length,1);
-  await assert.rejects(()=>readMail(fakeClient({size:body.length+1}),readArgs),/could not be fetched completely/);
+  await assert.rejects(()=>readMail(fakeClient({size:body.length,bytes:Buffer.alloc(MAX_SOURCE+1)}),readArgs),/5 MiB/);
+  await assert.rejects(()=>readMail(fakeClient({size:body.length,bytes:Buffer.alloc(0)}),readArgs),/empty/);
+  const drifted = await readMail(fakeClient({size:body.length+2,bytes:body}),readArgs);
+  assert.match(drifted.body_text,/reservation ABC123/);
 });
 test('IMAP errors are sanitized and connections closed', async () => {
   const c=fakeClient(); c.connect=async()=>{throw Error('TOP_SECRET_CODE')};

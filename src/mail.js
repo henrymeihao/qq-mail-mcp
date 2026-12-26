@@ -30,6 +30,10 @@ export function validateDate(value) {
   if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) throw new MailError('Invalid calendar date.');
   return date;
 }
+function validateSearchTerm(value) {
+  if (/[\x00-\x1f\x7f]/.test(value)) throw new MailError('Search fields cannot contain control characters.');
+  return value;
+}
 export function buildSearch(args, now = new Date()) {
   const search = { deleted: false };
   const defaultSince = new Date(now.getTime() - 90 * 86400000).toISOString().slice(0, 10);
@@ -38,11 +42,9 @@ export function buildSearch(args, now = new Date()) {
     search.before = validateDate(args.before);
     if (search.before <= search.since) throw new MailError('before must be later than since.');
   }
-  for (const [arg, key] of [['keyword', 'text'], ['subject', 'subject'], ['from', 'from'], ['to', 'to']]) {
-    if (args[arg]) {
-      if (/[\x00-\x1f\x7f]/.test(args[arg])) throw new MailError('Search fields cannot contain control characters.');
-      search[key] = args[arg];
-    }
+  if (args.keyword) validateSearchTerm(args.keyword);
+  for (const key of ['subject', 'from', 'to']) {
+    if (args[key]) search[key] = validateSearchTerm(args[key]);
   }
   if (args.unread_only) search.seen = false;
   if (args.before_uid !== undefined) {
@@ -121,14 +123,35 @@ export async function searchMail(client, args) {
   const limit = args.limit ?? 15;
   if (!Number.isInteger(limit) || limit < 1 || limit > 25) throw new MailError('limit must be 1–25.');
   const query = buildSearch(args);
+  const keyword = args.keyword?.trim() || null;
+  // QQ Mail IMAP silently ignores RFC 3501 TEXT/BODY full-text search keys.
+  // Expand keyword into separate header UID searches (SUBJECT / FROM / TO)
+  // and union matched UIDs, avoiding IMAP OR parser quirks as well.
+  const queries = [];
+  let keywordFields = null;
+  if (keyword) {
+    keywordFields = ['subject', 'from', 'to'].filter(k => !query[k]);
+    if (keywordFields.length === 0) {
+      throw new MailError('Omit keyword when subject, from, and to are all specified.');
+    }
+    for (const field of keywordFields) queries.push({ ...query, [field]: keyword });
+  } else {
+    queries.push(query);
+  }
   return withFolder(client, folder, async validity => {
     // Cursors must refer to this exact folder generation.
     if (args.before_uid !== undefined && String(args.uid_validity ?? '') !== validity) {
       throw new MailError('Mailbox UIDVALIDITY changed or missing. Start the search again.');
     }
-    const matches = await client.search(query, { uid: true });
-    if (!Array.isArray(matches)) throw new MailError('IMAP server did not return a valid search result.');
-    const ids = matches.filter(Number.isSafeInteger).sort((a,b) => b-a);
+    const uidSet = new Set();
+    for (const q of queries) {
+      const matches = await client.search(q, { uid: true });
+      if (!Array.isArray(matches)) throw new MailError('IMAP server did not return a valid search result.');
+      for (const id of matches) {
+        if (Number.isSafeInteger(id)) uidSet.add(id);
+      }
+    }
+    const ids = [...uidSet].sort((a,b) => b-a);
     const selected = ids.slice(0, limit);
     const messages = selected.length === 0 ? [] : await client.fetchAll(selected, {
       uid: true, envelope: true, flags: true, internalDate: true, size: true
@@ -136,6 +159,11 @@ export async function searchMail(client, args) {
     return {
       folder, uid_validity: validity, matches_in_current_range: ids.length,
       since: query.since.toISOString().slice(0,10), before: query.before?.toISOString().slice(0,10) ?? null,
+      ...(keyword ? {
+        keyword_scope: 'headers_only',
+        keyword_fields: keywordFields,
+        search_note: 'QQ Mail IMAP ignores server-side full-text TEXT/BODY search. keyword matches Subject, From, and To headers across the date range; for body-only terms, narrow by date/sender/subject and inspect with read_email.'
+      } : {}),
       messages: messages.sort((a,b) => b.uid - a.uid).map(m => messageMetadata(m, folder, validity)),
       next_before_uid: ids.length > limit ? selected.at(-1) : null
     };
@@ -152,8 +180,14 @@ async function fetchParsed(client, args) {
       throw new MailError('Message exceeds the 5 MiB raw-message limit or size is unknown. Open it in QQ Mail.');
     }
     const msg = await client.fetchOne(String(args.uid), { uid: true, source: { start: 0, maxLength: MAX_SOURCE + 1 } }, { uid: true });
-    if (!msg || msg.uid !== args.uid || !msg.source || msg.source.byteLength > MAX_SOURCE || msg.source.byteLength !== metadata.size) {
+    if (!msg || msg.uid !== args.uid || !msg.source) {
       throw new MailError('Message changed or could not be fetched completely.');
+    }
+    if (msg.source.byteLength > MAX_SOURCE) {
+      throw new MailError('Message exceeds the 5 MiB raw-message limit. Open it in QQ Mail.');
+    }
+    if (metadata.size > 0 && msg.source.byteLength === 0) {
+      throw new MailError('Message body returned empty from IMAP server.');
     }
     const parsed = await PostalMime.parse(msg.source, { maxNestingDepth: 24, maxHeadersSize: 128 * 1024, maxPartCount: 150, maxRfc822NestingDepth: 2, rfc822Attachments: true, attachmentEncoding: 'arraybuffer' });
     return { metadata: messageMetadata(metadata, folder, validity), parsed };

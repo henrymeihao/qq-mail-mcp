@@ -4,11 +4,14 @@
 
 > 个人自用开源项目（MIT License，provided as-is），欢迎自部署与按需修改，不承诺持续答疑或商业级支持。
 
-## 当前状态（v0.1.1）
+## 当前状态（v0.1.2）
 
-- 已完成本地单测（10/10）、Wrangler 构建校验、本地 Miniflare/workerd OAuth 2.1 + MCP 集成测试（15/15）与生产依赖漏洞扫描（0 已知漏洞）。
-- 已完成真实 Cloudflare Workers + ChatGPT 自定义 MCP（OAuth 2.1 + PKCE DCR）+ 真实 QQ 邮箱 IMAP（`imap.qq.com:993` TLS）端到端基础只读验收：`list_mailboxes`（含中文文件夹名）、`search_emails`、`read_email` 均实测通过且不改变邮件未读状态。
-- 更早日期的历史分页、复杂中文关键词搜索表现及非 UTF-8 文本附件编码仍取决于 QQ IMAP 实际行为，建议按需自测。
+- 已完成本地单测（11/11）、Wrangler 构建校验、本地 Miniflare/workerd OAuth 2.1 + MCP 集成测试（15/15）与生产依赖漏洞扫描（0 已知漏洞）。
+- 已完成真实 Cloudflare Workers + ChatGPT 自定义 MCP（OAuth 2.1 + PKCE DCR）+ 真实 QQ 邮箱 IMAP（`imap.qq.com:993` TLS）端到端只读验收：`list_mailboxes`（含中文文件夹名）、`search_emails`（历史日期范围、UID 分页、主题、发件人、未读过滤）、`read_email`（含历史邮件正文，不改变未读状态）均已实测通过。
+- v0.1.2 针对 QQ IMAP 实测行为做了两项关键兼容修复：
+  1. `keyword` 不再发送会被 QQ IMAP 静默忽略的 `TEXT` 指令，改为在同一次只读会话内自动展开为 `SUBJECT` / `FROM` / `TO` 三路 header `UID SEARCH` 并集去重（返回值明确标出 `keyword_scope: "headers_only"`）。
+  2. `read_email` 放宽 `RFC822.SIZE` 与 `BODY.PEEK[]` 字节数完全相等的过严校验（仍严格强制 5 MiB 上限与非空校验），避免因 QQ IMAP 元数据字节差引发误报读取失败。
+- 文本附件读取（`read_text_attachment`）及复杂中文关键词搜索表现仍建议按各自邮箱样本做针对性验证。
 
 ## 架构
 
@@ -39,7 +42,7 @@ Your Cloudflare Worker: qq-mail-mcp
 | 工具 | 用途 |
 | --- | --- |
 | `list_mailboxes` | 列出可选 IMAP 文件夹 |
-| `search_emails` | 按关键词、发/收件人、主题、日期与未读状态筛选；最新邮件优先，默认最近 90 天，指定 `since` 查历史 |
+| `search_emails` | 按关键词（自动匹配主题/发件人/收件人头，因 QQ IMAP 忽略服务端全文 `TEXT`/`BODY` 检索）、发/收件人、主题、日期与未读状态筛选；最新邮件优先，默认最近 90 天，指定 `since` 查历史 |
 | `read_email` | 按 `folder` + `uid` + `uid_validity` 读取纯文本正文与附件元数据（不标记已读） |
 | `read_text_attachment` | 按附件序号读取小型 TXT/CSV/ICS/Markdown/JSON，不执行内容 |
 

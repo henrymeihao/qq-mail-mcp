@@ -1,5 +1,17 @@
 # Verification Log
 
+## v0.1.2 — 2026-12-26
+
+### Fixes for live QQ Mail IMAP behavior
+- Replaced IMAP `TEXT` search (silently ignored by `imap.qq.com`) in `search_emails(keyword=...)` with separate `SUBJECT`, `FROM`, and `TO` UID searches unioned and deduplicated under the same read-only `EXAMINE` lock, with explicit `keyword_scope: "headers_only"` disclosure.
+- Relaxed the exact `msg.source.byteLength === metadata.size` equality check in `fetchParsed` (keeping strict pre-fetch and post-fetch 5 MiB caps plus non-empty validation) so minor QQ Mail `RFC822.SIZE` vs `BODY.PEEK[]` drift no longer causes false fetch errors.
+
+### Automated checks
+- `npm test`: 11/11 passed (including `keyword` header-union deduplication and `RFC822.SIZE` drift tolerance).
+- `npm run check`: Wrangler 4.177.0 deployment dry-run passed.
+- `npm run test:oauth`: 15/15 passed in local `workerd` / Miniflare.
+- `npm audit --omit=dev`: 0 known vulnerabilities.
+
 ## v0.1.1 — 2026-12-26
 
 ### Automated checks
