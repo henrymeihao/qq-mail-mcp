@@ -43,8 +43,10 @@ try {
 
   const health = await fetch('/health');
   assert.equal(health.status, 200);
-  assert.equal((await health.json()).mode, 'read-only');
-  ok('health without secrets');
+  const healthJson = await health.json();
+  assert.equal(healthJson.mode, 'read-only');
+  assert.equal(healthJson.version, '0.3.0');
+  ok('health without secrets (v0.3.0)');
 
   const noauth = await postJSON('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, headers);
   assert.equal(noauth.status, 401);
@@ -215,9 +217,9 @@ try {
   const tools = await postJSON('/mcp', { jsonrpc: '2.0', id: 3, method: 'tools/list' }, authenticated);
   assert.equal(tools.status, 200, await tools.clone().text());
   const listed = (await tools.json()).result.tools;
-  assert.equal(listed.length, 5);
+  assert.equal(listed.length, 6);
   assert.ok(listed.every(t => t.annotations.readOnlyHint));
-  ok('five read-only tools exposed');
+  ok('six read-only tools exposed');
 
   const crossOrigin = await postJSON('/mcp', { jsonrpc: '2.0', id: 4, method: 'tools/list' }, { ...authenticated, Origin: 'https://evil.example.test' });
   assert.equal(crossOrigin.status, 403);

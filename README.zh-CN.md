@@ -11,15 +11,17 @@
 
 ---
 
-## 核心特性（v0.2.0）
+## 核心特性（v0.3.0）
 
 - **零第三方托管**：Worker 直接通过 TLS（`imap.qq.com:993`）连你的 QQ 邮箱，16 位授权码只存在你自己的 Cloudflare Worker Secrets 里。
 - **免费层可跑、零运维**：纯无状态 Worker + 仅 1 个 `OAUTH_KV`；无需 VPS、无需购买自定义域名、无需 Durable Objects / D1 / R2、无需配置 Cloudflare Zero Trust。
-- **架构级严格只读**：仅暴露 5 个只读工具，无 SMTP、无发信/删除/移动/标已读路径；每次以 IMAP `EXAMINE` 只读打开文件夹并用 `BODY.PEEK` 读取，**不改变未读状态**。
+- **架构级严格只读**：仅暴露 6 个只读工具，无 SMTP、无发信/删除/移动/标已读路径；每次以 IMAP `EXAMINE` 只读打开文件夹并用 `BODY.PEEK` 读取，**不改变未读状态**。
 - **针对 QQ 邮箱实战痛点专门优化**：
-  - **`scan_email_bodies` 无状态按需正文扫描**：解决 QQ IMAP 忽略服务端全文 `TEXT`/`BODY` 检索的限制，先用日期/发件人/主题缩圈，再在 Worker 内存中按需扫描最多 20 封邮件正文（严格只读、跳过 >2 MiB 大邮件、随用随丢不落盘）。
-  - **`read_text_attachment` HTML 附件安全提取**：除 TXT/CSV/ICS/Markdown/JSON（≤256 KiB）外，支持 `text/html` / `application/xhtml+xml` 附件（≤512 KiB，复用 `parse5` 剥离脚本、样式与外链转纯文本），适用于银行 HTML 电子结单等场景。
-- **端到端实测通过**：已在真实 Cloudflare Workers + ChatGPT 自定义 MCP（OAuth 2.1 + PKCE DCR）+ 真实 QQ 邮箱 IMAP 跑通全链路验收；本地 24/24 单测 + 25/25 workerd OAuth 与限流集成测试 + 0 生产依赖已知漏洞。
+  - **中文 / 非 ASCII 邮件头精准检索**：自动识别含中文或非 ASCII 字符的 `keyword`/`subject`/`from`/`to` 条件，在客户端基于已解码的 IMAP `ENVELOPE` 元数据分批过滤（规避 `imap.qq.com` 静默忽略 `CHARSET UTF-8` 搜索字面量导致返回全量结果的问题），支持无损翻页。
+  - **银行 HTML 电子账单正文提取优化**：在保持隐藏 CSS/DOM 提示注入防护的同时，保留 `<form>` 包裹和 `font-size:0` 排版容器内显式恢复可见样式的账单表格正文；若 HTML 仅含图片等无可见文本，额外返回不含原文与外链的安全结构诊断（`body_diagnostics`）。
+  - **`scan_email_bodies` 无状态按需正文扫描**：解决 QQ IMAP 忽略服务端全文 `TEXT`/`BODY` 检索的限制，先用日期/发件人/主题（含中文）缩圈，再在 Worker 内存中按需扫描最多 20 封邮件正文（严格只读、跳过 >2 MiB 大邮件、随用随丢不落盘）。
+  - **文本 / HTML / PDF / 图片附件能力**：`read_text_attachment` 支持 TXT/CSV/ICS/Markdown/JSON（≤256 KiB）、安全清洗的 **HTML 附件**（≤512 KiB）及无密码 **PDF 文本提取**（≤2 MiB、最多 30 页，基于 `unpdf`）；新增 **`read_image_attachment`** 支持经魔数校验的 **PNG/JPEG/GIF/WebP** 图片附件（≤1.5 MiB，按标准 MCP `ImageContent` 返回，严格拦截 SVG 等主动内容）。
+- **端到端实测通过**：已在真实 Cloudflare Workers + ChatGPT 自定义 MCP（OAuth 2.1 + PKCE DCR）+ 真实 QQ 邮箱 IMAP 跑通全链路验收；本地 31/31 单测 + 25/25 workerd OAuth 与限流集成测试 + 0 生产依赖已知漏洞。
 
 ---
 
@@ -57,7 +59,7 @@
 
 3. **验证上线**：浏览器直接访问 `https://qq-mail-mcp.<your-subdomain>.workers.dev/health`，返回如下内容即部署成功：
    ```json
-   {"status":"ok","version":"0.2.0","mode":"read-only"}
+   {"status":"ok","version":"0.3.0","mode":"read-only"}
    ```
 
 ---
@@ -139,9 +141,9 @@ ChatGPT / OAuth-capable MCP client
          v
 Your Cloudflare Worker: qq-mail-mcp
   OAuth  : Workers OAuth Provider + dedicated OAUTH_KV
-  Tools  : official TypeScript MCP SDK
+  Tools  : official TypeScript MCP SDK (6 read-only tools)
   IMAP   : ImapFlow (EXAMINE, UID SEARCH, BODY.PEEK)
-  MIME   : PostalMime + parse5 (no remote resources)
+  MIME   : PostalMime + parse5 + unpdf (no remote resources)
          | implicit TLS (certificate verified, port 993)
          v
       imap.qq.com
@@ -149,7 +151,7 @@ Your Cloudflare Worker: qq-mail-mcp
 
 - 纯 Worker；无需常驻服务器、邮件缓存、Cron、D1 或 R2。
 - 仅 OAuth grant/client/consent 数据写入专用 KV。邮箱地址、QQ 授权码和所有者密钥全部使用 Cloudflare Worker Secrets，不写进代码、KV、模型或返回值。
-- 只有五个只读 MCP 工具，没有 SMTP、发信、删除、移动、标记已读等操作。
+- 只有六个只读 MCP 工具，没有 SMTP、发信、删除、移动、标记已读等操作。
 - 每次调用建立短连接，以 `EXAMINE` 只读模式打开文件夹；使用 `UID` 与 `UIDVALIDITY` 定位邮件，防止 UID 复用造成误读。
 - 不记录 IMAP 原始日志，不返回上游异常详情，不加载邮件中的远程图片或链接，不解析主动内容。
 - AI 仍会收到你主动请求读取的邮件内容，对应 AI 客户端的数据处理规则仍适用。邮件内容可能存在提示注入，返回值均显式标记为不可信外部数据。QQ 授权码本身可能具备高于只读的权限，请妥善保护你的 Cloudflare 账号及 Secrets。
@@ -161,12 +163,13 @@ Your Cloudflare Worker: qq-mail-mcp
 | 工具 | 用途 |
 | --- | --- |
 | `list_mailboxes` | 列出可选 IMAP 文件夹 |
-| `search_emails` | 按关键词（自动匹配主题/发件人/收件人头，因 QQ IMAP 忽略服务端全文 `TEXT`/`BODY` 检索）、发/收件人、主题、日期与未读状态筛选；最新邮件优先，默认最近 90 天，指定 `since` 查历史 |
-| `scan_email_bodies` | 无状态按需正文扫描：先按日期/发件人/主题缩小候选范围，再在内存中只读扫描最多 20 封邮件正文并返回命中片段与 `next_before_uid` 翻批游标（零落盘、不改未读） |
-| `read_email` | 按 `folder` + `uid` + `uid_validity` 读取纯文本正文与附件元数据（不标记已读） |
-| `read_text_attachment` | 按附件序号读取小型 TXT/CSV/ICS/Markdown/JSON（≤256 KiB）或 HTML 附件（≤512 KiB，安全剥离脚本/样式/外链转纯文本） |
+| `search_emails` | 按关键词（匹配主题/发件人/收件人头）、发/收件人、主题、日期与未读状态筛选；纯 ASCII 条件由服务端检索，中文/非 ASCII 邮件头条件自动切换为已解码 `ENVELOPE` 客户端分批精准匹配（单次最多扫 1,000 封头并支持 `next_before_uid` 无损翻页） |
+| `scan_email_bodies` | 无状态按需正文扫描：先按日期/发件人/主题（支持中文头过滤）缩小候选范围，再在内存中只读扫描最多 20 封邮件正文并返回命中片段与 `next_before_uid` 翻批游标（零落盘、不改未读） |
+| `read_email` | 按 `folder` + `uid` + `uid_validity` 读取纯文本正文与附件元数据（不标记已读）；若 HTML 正文提取为空或极短，附带脱敏的 `body_diagnostics` 结构诊断 |
+| `read_text_attachment` | 按附件序号读取小型 TXT/CSV/ICS/Markdown/JSON（≤256 KiB）、HTML 附件（≤512 KiB，安全剥离脚本/样式/外链转纯文本）或无密码 PDF 附件（≤2 MiB、最多 30 页纯文本提取） |
+| `read_image_attachment` | 按附件序号读取经魔数校验的 PNG/JPEG/GIF/WebP 位图附件（≤1.5 MiB，严格拦截 SVG 等主动内容），返回图片元信息与标准 MCP `ImageContent` 内容块 |
 
-单次搜索最多返回 25 封邮件，按 `next_before_uid` 和 `uid_validity` 翻页；`scan_email_bodies` 单次最多扫描 20 封（单封上限 2 MiB、单批总字节预算 10 MiB，超限自动跳过并汇报）；原始单封邮件最大 5 MiB，正文最大 30,000 字符。PDF、图片、压缩包等二进制附件不会被本版解析。
+单次搜索最多返回 25 封邮件，按 `next_before_uid` 和 `uid_validity` 翻页；`scan_email_bodies` 单次最多扫描 20 封（单封上限 2 MiB、单批总字节预算 10 MiB，超限自动跳过并汇报）；原始单封邮件最大 5 MiB，正文最大 30,000 字符；加密 PDF、SVG、压缩包和 Office 二进制附件不会被本版解析。
 
 ---
 
@@ -179,7 +182,7 @@ npm ci
 npm run verify
 ```
 
-- `npm test`：纯合成邮件 fixture / mock IMAP 单元测试（24/24，涵盖提示注入清洗、隐藏 HTML/CSS 剥离、空白填充 DoS 防护、GB18030 附件回退、JSON-RPC 批处理拦截与 IPv6 `/64` 限流归一化）。
+- `npm test`：纯合成邮件 fixture / mock IMAP 单元测试（31/31，涵盖 `<form>` 与 `font-size:0` 银行账单 HTML 解析、纯图片邮件安全诊断、中文/非 ASCII 邮件头客户端精准搜索与翻页、PDF 文本提取、位图附件魔数校验与 SVG 拦截、提示注入清洗、GB18030 回退、JSON-RPC 批处理拦截与 IPv6 `/64` 限流归一化）。
 - `npm run check`：Wrangler dry-run 打包检查，不在账户创建任何资源。
 - `npm run test:oauth`：在本地 Miniflare/workerd 上运行打包产物，验证 OAuth discovery、RFC 9728 资源元数据、DCR 写 KV 前白名单与长度校验、PKCE、scope、防密钥探测/单次消费授权句柄、`AUTH_EPOCH` 吊销（`/mcp` 401 + refresh 吊销 grant）、以及按 IP/IPv6 `/64`/全局限流（25/25，不接触任何真实邮箱或凭证）。
 
@@ -204,6 +207,7 @@ npm run verify
 - ImapFlow (Cloudflare Workers support): https://imapflow.com/docs/getting-started/installation/
 - PostalMime: https://github.com/postalsys/postal-mime
 - parse5: https://github.com/inikulin/parse5
+- unpdf: https://github.com/unjs/unpdf
 - OpenAI Custom MCP Guide: https://developers.openai.com/api/docs/guides/custom-mcp-server
 
 ## License

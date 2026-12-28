@@ -100,7 +100,7 @@ async function consent(request, env) {
     return page('<h1>授权 QQ 邮箱只读访问</h1><p>客户端：<strong>' + htmlEscape(safeClientName) + '</strong></p><p>回调地址：<code>' + htmlEscape(authorization.redirectUri) + '</code></p>' +
       (safeClientDomain ? '<p>客户端域名：' + htmlEscape(safeClientDomain) + '</p>' : '<p><small>客户端名称由对方声明，不是身份认证。</small></p>') +
       loopbackWarning +
-      '<p>权限：<strong>mail:read</strong>（查询文件夹、搜索邮件、读取正文和小型文本附件；不能发送、删除或标记已读）。</p>' +
+      '<p>权限：<strong>mail:read</strong>（查询文件夹、搜索邮件、读取正文和文本/HTML/PDF/图片附件；不能发送、删除或标记已读）。</p>' +
       '<p>仅在你刚刚主动发起连接时批准。请使用你自己设置的所有者密钥，<strong>不是 QQ 邮箱授权码</strong>。</p>' +
       '<form method="post" action="/authorize"><input type="hidden" name="handle" value="' + htmlEscape(pending.handle) + '"><label>所有者密钥<input name="owner_secret" type="password" maxlength="256" autocomplete="current-password"></label><button name="decision" value="approve">批准只读访问</button><button class="secondary" name="decision" value="deny">拒绝</button></form>', pending.headers, 200, formActionPolicy(authorization.redirectUri, env), 'same-origin');
   }
@@ -157,7 +157,7 @@ async function consent(request, env) {
 const publicHandler = {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
-    if (path === '/health' && request.method === 'GET') return Response.json({ status: 'ok', version: '0.2.0', mode: 'read-only' }, { headers: NO_STORE });
+    if (path === '/health' && request.method === 'GET') return Response.json({ status: 'ok', version: '0.3.0', mode: 'read-only' }, { headers: NO_STORE });
     if (path === '/authorize') {
       try { return await consent(request, env); } catch { return authError(); }
     }

@@ -17,10 +17,12 @@ A standalone, single-account, **strictly read-only** self-hosted **QQ Mail / Fox
 
 - **Zero third-party custody**: Your Worker connects directly to `imap.qq.com:993` over TLS. Your 16-char QQ IMAP authorization code stays in your own Cloudflare Worker Secrets.
 - **Zero server cost & minimal footprint**: Stateless Cloudflare Worker + a single `OAUTH_KV` namespace. No VPS, no custom domain, no Durable Objects, no D1/R2, and no Cloudflare Zero Trust required.
-- **Strictly read-only by construction**: Exposes only 5 read-only tools — no SMTP, send, delete, move, or flag mutation paths. Opens folders via IMAP `EXAMINE` and reads via `BODY.PEEK` so unread messages stay unread.
+- **Strictly read-only by construction**: Exposes only 6 read-only tools — no SMTP, send, delete, move, or flag mutation paths. Opens folders via IMAP `EXAMINE` and reads via `BODY.PEEK` so unread messages stay unread.
 - **Built for real QQ Mail quirks**:
-  - `scan_email_bodies`: Works around QQ IMAP ignoring server-side full-text `BODY`/`TEXT` search by narrowing candidates with headers/dates and scanning up to 20 bodies in memory via `BODY.PEEK` (zero disk storage).
-  - `read_text_attachment`: Reads plain-text/CSV/ICS/Markdown/JSON attachments (≤256 KiB) and safely strips scripts, styles, and remote resources from **HTML attachments** (≤512 KiB, e.g., Chinese bank e-statements) using `parse5`.
+  - **Chinese / non-ASCII header search**: Automatically detects non-ASCII `keyword`/`subject`/`from`/`to` queries and filters decoded IMAP `ENVELOPE` headers client-side in bounded batches (working around `imap.qq.com` silently ignoring `CHARSET UTF-8` search literals).
+  - **Bank HTML e-statement extraction**: Safely strips scripts, styles, and hidden prompt-injection vectors with `parse5` while preserving `<form>`-wrapped and `font-size:0` email table layouts, and adds privacy-safe structural `body_diagnostics` if an HTML message contains only images.
+  - **`scan_email_bodies`**: Works around QQ IMAP ignoring server-side full-text `BODY`/`TEXT` search by narrowing candidates with headers/dates and scanning up to 20 bodies in memory via `BODY.PEEK` (zero disk storage).
+  - **Text, HTML, PDF & raster image attachments**: `read_text_attachment` extracts plain text/CSV/ICS/Markdown/JSON (≤256 KiB), sanitized **HTML attachments** (≤512 KiB), and unencrypted **PDF attachments** (≤2 MiB, up to 30 pages via `unpdf`); `read_image_attachment` returns magic-byte-verified **PNG/JPEG/GIF/WebP** attachments (≤1.5 MiB) as standard MCP `ImageContent` while blocking SVG and other binaries.
 - **Verified end-to-end with ChatGPT**: Tested on live Cloudflare Workers with ChatGPT custom MCP (OAuth 2.1 + PKCE + DCR) against real `imap.qq.com:993` (including Chinese folder names, historical pagination, and unread preservation).
 
 ---
@@ -59,7 +61,7 @@ Prepare 3 things (keep them strictly private — never commit them to Git or pas
 
 3. **Verify your deployment** by opening `https://qq-mail-mcp.<your-subdomain>.workers.dev/health` in your browser — you should see:
    ```json
-   {"status":"ok","version":"0.2.0","mode":"read-only"}
+   {"status":"ok","version":"0.3.0","mode":"read-only"}
    ```
 
 ---
@@ -139,9 +141,9 @@ ChatGPT / OAuth-capable MCP client
          v
 Your Cloudflare Worker: qq-mail-mcp
   OAuth  : Workers OAuth Provider + dedicated OAUTH_KV
-  Tools  : official TypeScript MCP SDK (5 read-only tools)
+  Tools  : official TypeScript MCP SDK (6 read-only tools)
   IMAP   : ImapFlow (EXAMINE, UID SEARCH, BODY.PEEK)
-  MIME   : PostalMime + parse5 (no remote resources)
+  MIME   : PostalMime + parse5 + unpdf (no remote resources)
          | implicit TLS (certificate verified, port 993)
          v
       imap.qq.com
@@ -154,17 +156,18 @@ Your Cloudflare Worker: qq-mail-mcp
 
 ---
 
-## Tools (v0.2.0)
+## Tools (v0.3.0)
 
 | Tool | Purpose |
 | --- | --- |
 | `list_mailboxes` | List selectable IMAP folders (supports Chinese folder names). |
-| `search_emails` | Search a folder (default `INBOX`, last 90 days; pass `since` for older history) by keyword (`Subject`/`From`/`To` headers), sender, recipient, subject, date range, and unread status. Newest UIDs first with `next_before_uid` pagination. |
-| `scan_email_bodies` | Stateless on-demand body scan for terms that only appear in body text (working around QQ IMAP's lack of server-side full-text `BODY`/`TEXT` search). Narrow with date/sender/subject first; scans up to 20 messages in memory via `BODY.PEEK` (skips >2 MiB) and returns matching snippets + `next_before_uid`. |
-| `read_email` | Read a specific email by `folder` + `uid` + `uid_validity` as plain text with attachment metadata without marking it read. |
-| `read_text_attachment` | Read a small text/CSV/ICS/Markdown/JSON attachment (≤256 KiB) or HTML attachment (≤512 KiB, safely stripped to plain text without scripts/styles/remote resources) by index. |
+| `search_emails` | Search a folder (default `INBOX`, last 90 days; pass `since` for older history) by keyword (`Subject`/`From`/`To` headers), sender, recipient, subject, date range, and unread status. Pure-ASCII criteria run server-side; Chinese/non-ASCII header criteria are matched client-side against decoded `ENVELOPE` metadata (up to 1,000 headers per page with lossless `next_before_uid` pagination). |
+| `scan_email_bodies` | Stateless on-demand body scan for terms that only appear in body text (working around QQ IMAP's lack of server-side full-text `BODY`/`TEXT` search). Narrow with date/sender/subject (including Chinese headers) first; scans up to 20 messages in memory via `BODY.PEEK` (skips >2 MiB) and returns matching snippets + `next_before_uid`. |
+| `read_email` | Read a specific email by `folder` + `uid` + `uid_validity` as plain text with attachment metadata without marking it read. Includes privacy-safe `body_diagnostics` if an HTML body yields empty/sparse text (e.g., remote-image-only statements). |
+| `read_text_attachment` | Read a small text/CSV/ICS/Markdown/JSON attachment (≤256 KiB), HTML attachment (≤512 KiB, safely stripped to plain text without scripts/styles/remote resources), or unencrypted PDF attachment (≤2 MiB, up to 30 pages, plain text extracted without scripts or remote resources) by index. |
+| `read_image_attachment` | Read a PNG, JPEG, GIF, or WebP image attachment (≤1.5 MiB, magic-byte verified; SVG and executables blocked) by index and return metadata plus a standard MCP `ImageContent` block. |
 
-**Bounds**: `search_emails` returns up to 25 items per page; `scan_email_bodies` scans up to 20 messages per batch (2 MiB/message, 10 MiB total budget); `read_email` accepts raw emails up to 5 MiB and caps output at 30,000 chars. Binary attachments (PDF, images, archives) are intentionally out of scope.
+**Bounds**: `search_emails` returns up to 25 items per page (scanning up to 1,000 decoded envelopes per page for non-ASCII header filters); `scan_email_bodies` scans up to 20 messages per batch (2 MiB/message, 10 MiB total budget); `read_email` accepts raw emails up to 5 MiB and caps output at 30,000 chars; `read_text_attachment` supports ≤256 KiB text, ≤512 KiB HTML, and ≤2 MiB / 30-page PDFs; `read_image_attachment` supports ≤1.5 MiB PNG/JPEG/GIF/WebP. Encrypted PDFs, SVG, archives, and Office binaries are intentionally not processed.
 
 ---
 
@@ -175,7 +178,7 @@ npm ci
 npm run verify
 ```
 
-- `npm test`: 24 unit tests with synthetic fixtures / mock IMAP (including prompt-injection sanitization, hidden HTML/CSS stripping, whitespace-padding DoS resistance, GB18030 fallback, JSON-RPC batch rejection, and IPv6 `/64` rate-limit normalization).
+- `npm test`: 31 unit tests with synthetic fixtures / mock IMAP (covering `<form>` and `font-size:0` bank HTML e-statements, remote-image diagnostics, Chinese/non-ASCII client-side envelope search & pagination, PDF text extraction, magic-byte-verified raster image reading & SVG blocking, prompt-injection sanitization, GB18030 fallback, JSON-RPC batch rejection, and IPv6 `/64` rate-limit normalization).
 - `npm run check`: Wrangler dry-run bundle validation (touches no cloud resources).
 - `npm run test:oauth`: 25 integration tests running the bundled Worker inside local Miniflare/workerd (OAuth discovery, RFC 9728 protected resource metadata, DCR pre-KV allowlist/size enforcement, PKCE, scope enforcement, consent handle consumption/anti-oracle checks, `AUTH_EPOCH` revocation on `/mcp` and refresh grants, and per-IP/IPv6-`/64`/global rate limits).
 
@@ -203,6 +206,7 @@ Listed on [Glama MCP Servers](https://glama.ai/mcp/servers/henrymeihao/qq-mail-m
 - ImapFlow (Cloudflare Workers support): https://imapflow.com/docs/getting-started/installation/
 - PostalMime: https://github.com/postalsys/postal-mime
 - parse5: https://github.com/inikulin/parse5
+- unpdf: https://github.com/unjs/unpdf
 - OpenAI Custom MCP Guide: https://developers.openai.com/api/docs/guides/custom-mcp-server
 
 ## License

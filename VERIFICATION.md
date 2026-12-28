@@ -1,5 +1,26 @@
 # Verification Log
 
+## v0.3.0 — 2026-12-28
+
+### Fixes & new capabilities
+- **HTML e-statement body extraction & diagnostics**:
+  - Removed `<form>` from `DROP_TAGS` (keeping interactive form controls `textarea`, `select`, `option`, `button` dropped) so bank HTML e-statements wrapped in `<form>` containers no longer extract as 0 characters.
+  - Replaced blanket subtree pruning on inheritable CSS properties (`font-size:0`, `line-height:0`, `color:transparent`, `visibility:hidden`, `text-indent`) with CSS-cascade-aware per-node inheritance tracking (supporting inline style overrides, legacy `<font>` attributes, bounded linear `<style>` rule scanning, and HTML quirks-mode `<table>` resets) and fixed zero-dimension `overflow-x`/`overflow-y` axis matching, while keeping hidden CSS/DOM prompt-injection vectors blocked.
+  - Added privacy-safe structural `body_diagnostics` (counts & static notes only, never raw HTML or URLs) to `read_email` when an HTML body yields empty or sparse text.
+- **Chinese / non-ASCII header search fix**:
+  - Detected non-ASCII terms in `keyword`, `subject`, `from`, and `to` for both `search_emails` and `scan_email_bodies` so non-ASCII `CHARSET UTF-8` literals are never sent to `imap.qq.com` (which silently ignores them and returns every message in the date range).
+  - Kept pure-ASCII criteria on server-side `UID SEARCH` while matching non-ASCII criteria client-side in memory against decoded IMAP `ENVELOPE` headers in bounded batches (250/batch, up to 1,000 headers/page) with lossless `next_before_uid` pagination and explicit `header_filter_mode: "client_envelope"` metadata.
+- **PDF text extraction & raster image attachment support**:
+  - Extended `read_text_attachment` with serverless PDF text extraction via `unpdf@3.1.0` (`application/pdf` and magic-verified `.pdf` `application/octet-stream`, ≤2 MiB, ≤30 pages, `verbosity: 0`, `isEvalSupported: false`, `useWasm: false`, `disableFontFace: true`, sanitized text, scanned-PDF & password-protected PDF detection).
+  - Added 6th strictly read-only tool `read_image_attachment` supporting magic-byte-verified `PNG`, `JPEG`, `GIF`, and `WebP` attachments (≤1.5 MiB) with parsed header dimensions and standard MCP `ImageContent` blocks, explicitly blocking `image/svg+xml` and MIME spoofing.
+
+### Automated checks
+- `npm test`: 31/31 passed.
+- `npm run check`: Wrangler 4.177.0 deployment dry-run passed (~5,979 KiB / ~1,378 KiB gzip, well under Cloudflare Workers 3 MiB free-tier gzip cap).
+- `npm run test:oauth`: 25/25 passed in local `workerd` / Miniflare (verifying `/health` v0.3.0 and 6 read-only tools exposed, plus all OAuth 2.1, revocation, and rate-limit checks).
+- `workerd` Miniflare PDF smoke check: verified `unpdf` extracts text cleanly inside `workerd` with `nodejs_compat` + `global_fetch_strictly_public`.
+- `npm audit --omit=dev --registry=https://registry.npmjs.org/`: 0 known vulnerabilities.
+
 ## v0.2.0 (Security & MCP Hardening) — 2026-12-26
 
 ### Hardening highlights

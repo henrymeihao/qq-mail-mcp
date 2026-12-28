@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import {
-  MAX_SOURCE, buildSearch, validateFolder, sanitizeText, safeHtmlText,
-  listMailboxes, searchMail, scanEmailBodies, readMail, readTextAttachment, withClient
+  MAX_SOURCE, MAX_ENVELOPE_SCAN, buildSearch, validateFolder, sanitizeText, safeHtmlText,
+  extractPdfText, inspectRasterImage,
+  listMailboxes, searchMail, scanEmailBodies, readMail, readTextAttachment, readImageAttachment, withClient
 } from '../src/mail.js';
 import { createServer, handleMcp } from '../src/mcp.js';
 import { normalizeIpKey, rateLimitIpKey } from '../src/rate-limit.js';
@@ -125,14 +126,14 @@ test('IMAP errors are sanitized and connections closed', async () => {
   await assert.rejects(()=>withClient({},()=>{},()=>c),e=>!e.message.includes('TOP_SECRET_CODE') && /failed/.test(e.message));
   assert.deepEqual(c.calls.at(-1),['close']);
 });
-test('SDK publishes exactly five read-only tools; call returns synthetic mail', async () => {
+test('SDK publishes exactly six read-only tools; call returns synthetic mail', async () => {
   const server=createServer({},fn=>fn(fakeClient()));
   const client=new Client({name:'test',version:'1'});
   const [ct,st]=InMemoryTransport.createLinkedPair();
   await server.connect(st); await client.connect(ct);
   try {
     const list=await client.listTools();
-    assert.deepEqual(list.tools.map(t=>t.name).sort(),['list_mailboxes','read_email','read_text_attachment','scan_email_bodies','search_emails']);
+    assert.deepEqual(list.tools.map(t=>t.name).sort(),['list_mailboxes','read_email','read_image_attachment','read_text_attachment','scan_email_bodies','search_emails']);
     assert.ok(list.tools.every(t=>t.annotations.readOnlyHint && t.annotations.destructiveHint===false));
     const result=await client.callTool({name:'read_email',arguments:readArgs});
     assert.equal(result.isError,undefined);
@@ -147,7 +148,7 @@ test('HTML-only message is converted without scripts, remote images or link targ
   assert.match(result.body_text,/Booking details/);
   assert.doesNotMatch(result.body_text,/do_not_expose_script|example.invalid/);
 });
-test('read_text_attachment safely strips HTML attachments and still blocks PDFs', async () => {
+test('read_text_attachment safely strips HTML attachments and fails closed on corrupt PDFs', async () => {
   const htmlMail = Buffer.from([
     'From: Bank <bank@example.test>', 'To: Owner <owner@example.test>',
     'Subject: Monthly e-Statement', 'MIME-Version: 1.0',
@@ -158,6 +159,8 @@ test('read_text_attachment safely strips HTML attachments and still blocks PDFs'
     '<html><head><style>.x{color:red}</style></head><body><table><tr><td>2026-12-02</td><td>HKD 1,234.56</td></tr></table><script>evil()</script><img src="https://tracker.invalid/p.gif"></body></html>', '',
     '--b2', 'Content-Type: application/pdf; name="doc.pdf"',
     'Content-Disposition: attachment; filename="doc.pdf"', '', '%PDF-1.4 fake', '',
+    '--b2', 'Content-Type: application/zip; name="archive.zip"',
+    'Content-Disposition: attachment; filename="archive.zip"', '', 'PK\x03\x04fake', '',
     '--b2--', ''
   ].join('\r\n'));
   const c = fakeClient({ bytes: htmlMail, size: htmlMail.byteLength });
@@ -165,7 +168,8 @@ test('read_text_attachment safely strips HTML attachments and still blocks PDFs'
   assert.equal(att.converted_from_html, true);
   assert.match(att.text, /2026-12-02 HKD 1,234\.56/);
   assert.doesNotMatch(att.text, /evil|tracker\.invalid|color:red/);
-  await assert.rejects(() => readTextAttachment(c, { ...readArgs, attachment_index: 1 }), /plain-text and HTML/);
+  await assert.rejects(() => readTextAttachment(c, { ...readArgs, attachment_index: 1 }), /PDF attachment could not be parsed/);
+  await assert.rejects(() => readTextAttachment(c, { ...readArgs, attachment_index: 2 }), /plain-text, HTML, and PDF/);
 });
 test('scan_email_bodies scans narrowed batch in memory, skips oversized messages and paginates', async () => {
   const m10 = Buffer.from('Subject: Notice\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nRegular newsletter without target.');
@@ -492,4 +496,356 @@ test('rateLimitIpKey normalizes IPv6 to /64 prefix and preserves IPv4', () => {
   assert.equal(normalizeIpKey(''), 'unknown');
   assert.equal(rateLimitIpKey(new Request('https://example.test', { headers: { 'CF-Connecting-IP': '2001:db8::99' } })), '2001:0db8:0000:0000::/64');
   assert.equal(rateLimitIpKey(new Request('https://example.test')), 'unknown');
+});
+
+function buildSyntheticPdf(pages) {
+  const pageList = Array.isArray(pages) ? pages : [pages];
+  const objs = [];
+  const kidsRefs = [];
+  // Obj 1: Catalog, Obj 2: Pages, Obj 3: Font
+  objs.push('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+  const pagesPlaceholderIdx = objs.length;
+  objs.push('');
+  objs.push('3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n');
+
+  let nextId = 4;
+  for (const text of pageList) {
+    const pageId = nextId++;
+    const contentId = nextId++;
+    kidsRefs.push(`${pageId} 0 R`);
+    const esc = String(text).replace(/([()\\])/g, '\\$1');
+    const stream = text ? `BT /F1 12 Tf 72 720 Td (${esc}) Tj ET\n` : '';
+    objs.push(`${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>\nendobj\n`);
+    objs.push(`${contentId} 0 obj\n<< /Length ${stream.length} >>\nstream\n${stream}endstream\nendobj\n`);
+  }
+  objs[pagesPlaceholderIdx] = `2 0 obj\n<< /Type /Pages /Kids [${kidsRefs.join(' ')}] /Count ${pageList.length} >>\nendobj\n`;
+
+  let out = '%PDF-1.4\n';
+  const offsets = [0];
+  for (const o of objs) {
+    offsets.push(out.length);
+    out += o;
+  }
+  const xrefPos = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i < offsets.length; i++) {
+    out += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+  }
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+// Minimal valid 2x3 PNG (signature + IHDR + IEND)
+function buildMinimalPng(width = 2, height = 3) {
+  const sig = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+  const ihdrLen = Buffer.from([0, 0, 0, 13]);
+  const ihdrType = Buffer.from('IHDR', 'ascii');
+  const ihdrData = Buffer.alloc(13);
+  ihdrData.writeUInt32BE(width, 0);
+  ihdrData.writeUInt32BE(height, 4);
+  ihdrData[8] = 8; // bit depth
+  ihdrData[9] = 2; // RGB
+  const ihdrCrc = Buffer.alloc(4);
+  const iend = Buffer.from([0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82]);
+  return Buffer.concat([sig, ihdrLen, ihdrType, ihdrData, ihdrCrc, iend]);
+}
+
+test('HTML bank e-statements wrapped in <form> and font-size:0 layout containers extract visible text while still blocking hidden injections', async () => {
+  // 1) Bank statement wrapped in <form> (like Chinese credit card bills) + GB18030 charset
+  const cibHtml = [
+    '<!DOCTYPE html><html><head><meta charset="utf-8"><style>',
+    '.bill-cell { font-size: 13px; line-height: 22px; color: #222; }',
+    'p { font-size: 14px; }',
+    '</style></head><body>',
+    '<form name="cibBillForm" method="post" action="https://bank.invalid/pay">',
+    '<div style="font-size:0; line-height:0; color:transparent;">',
+    'DIRECT_HIDDEN_IN_WRAPPER',
+    '<table><tr><td style="font-size:12px; line-height:20px; color:#333;">兴业银行信用卡电子账单</td><td class="bill-cell">本期应还款额 6,543.21</td></tr></table>',
+    '<font size="2" color="#111">到期还款日 2027-01-15</font>',
+    '<span style="font-size:12px; color:#111">OnlyFontSizeRestored</span>',
+    '<p style="font-size:0px">INJECT_INLINE_OVERRIDES_STYLE_TAG</p>',
+    '<p style="font-size:12px; line-height:0; color:#111">INJECT_SAME_ELEM_LH0</p>',
+    '</div>',
+    '<div style="height:0; overflow-x:hidden"><p>AxisMismatchVisible</p></div>',
+    '<div style="visibility:hidden">INJECT_VIS_HIDDEN<span style="visibility:visible">RestoredVisible</span></div>',
+    '<button>一键分期按钮</button><textarea>HIDDEN_TEXTAREA</textarea>',
+    '</form></body></html>'
+  ].join('');
+  const rawMail = Buffer.from(
+    'From: CIB <cc@example.test>\r\nTo: Owner <o@example.test>\r\nSubject: CIB Statement\r\nContent-Type: text/html; charset=utf-8\r\n\r\n' + cibHtml
+  );
+  const r = await readMail(fakeClient({ bytes: rawMail, size: rawMail.byteLength }), readArgs);
+  assert.equal(r.body_source, 'text/html');
+  assert.equal(r.body_diagnostics, undefined);
+  assert.match(r.body_text, /兴业银行信用卡电子账单/);
+  assert.match(r.body_text, /本期应还款额 6,543\.21/);
+  assert.match(r.body_text, /到期还款日 2027-01-15/);
+  assert.match(r.body_text, /OnlyFontSizeRestored/);
+  assert.match(r.body_text, /AxisMismatchVisible/);
+  assert.match(r.body_text, /RestoredVisible/);
+  assert.doesNotMatch(r.body_text, /DIRECT_HIDDEN_IN_WRAPPER|INJECT_INLINE_OVERRIDES_STYLE_TAG|INJECT_SAME_ELEM_LH0|INJECT_VIS_HIDDEN|一键分期按钮|HIDDEN_TEXTAREA|bank\.invalid/);
+
+  // 2) Quirks-mode HTML (no DOCTYPE) resets table font-size/line-height like browsers, while standards mode keeps it hidden
+  const quirksHtml = '<html><body><div style="font-size:0;line-height:0"><table><tr><td>QuirksTableVisible</td></tr></table></div></body></html>';
+  assert.match(safeHtmlText(quirksHtml).text, /QuirksTableVisible/);
+  const standardsHtml = '<!DOCTYPE html><html><body><div style="font-size:0;line-height:0"><table><tr><td>StandardsHidden</td></tr></table></div></body></html>';
+  assert.doesNotMatch(safeHtmlText(standardsHtml).text, /StandardsHidden/);
+});
+
+test('read_email attaches privacy-safe body_diagnostics when HTML yields empty text (e.g. remote-image-only bill)', async () => {
+  const imgOnly = Buffer.from(
+    'From: Bank <bank@example.test>\r\nTo: Owner <o@example.test>\r\nSubject: Image Bill\r\nContent-Type: text/html; charset=utf-8\r\n\r\n' +
+    '<html><body><img src="https://secret-cdn.invalid/bill/12345.png"><img src="https://secret-cdn.invalid/bill/67890.png"><img src="cid:logo1"></body></html>'
+  );
+  const r = await readMail(fakeClient({ bytes: imgOnly, size: imgOnly.byteLength }), readArgs);
+  assert.equal(r.body_source, 'text/html');
+  assert.equal(r.body_text, '');
+  assert.ok(r.body_diagnostics);
+  assert.equal(r.body_diagnostics.img_count, 3);
+  assert.equal(r.body_diagnostics.remote_img_count, 2);
+  assert.equal(r.body_diagnostics.cid_img_count, 1);
+  assert.equal(r.body_diagnostics.visible_text_nodes, 0);
+  assert.doesNotMatch(JSON.stringify(r.body_diagnostics), /secret-cdn\.invalid/);
+});
+
+test('Chinese/non-ASCII search_emails filters decoded envelopes client-side without sending non-ASCII terms to QQ IMAP', async () => {
+  const mailboxMsgs = [
+    { uid: 50, size: 1000, flags: new Set(), internalDate: new Date('2026-12-27T01:00:00Z'), envelope: { subject: '兴业银行信用卡2026年12月电子账单', from: [{ name: '兴业银行信用卡中心', address: 'cc@cib.example' }], to: [{ name: 'Owner', address: 'me@qq.com' }], date: new Date('2026-12-27T01:00:00Z'), messageId: '<50@t>' } },
+    { uid: 40, size: 1000, flags: new Set(), internalDate: new Date('2026-12-26T01:00:00Z'), envelope: { subject: 'Booking.com 订单收据', from: [{ name: 'Booking.com', address: 'noreply@booking.example' }], to: [{ name: 'Owner', address: 'me@qq.com' }], date: new Date('2026-12-26T01:00:00Z'), messageId: '<40@t>' } },
+    { uid: 30, size: 1000, flags: new Set(), internalDate: new Date('2026-12-25T01:00:00Z'), envelope: { subject: '云服务自动续费提醒', from: [{ name: 'Cloud Billing', address: 'billing@cloud.example' }], to: [{ name: 'Owner', address: 'me@qq.com' }], date: new Date('2026-12-25T01:00:00Z'), messageId: '<30@t>' } },
+    { uid: 20, size: 1000, flags: new Set(), internalDate: new Date('2026-12-24T01:00:00Z'), envelope: { subject: '华夏银行信用卡账单通知', from: [{ name: '华夏银行', address: 'bill@hxb.example' }], to: [{ name: 'Owner', address: 'me@qq.com' }], date: new Date('2026-12-24T01:00:00Z'), messageId: '<20@t>' } },
+    { uid: 10, size: 1000, flags: new Set(), internalDate: new Date('2026-12-23T01:00:00Z'), envelope: { subject: 'Newsletter 订阅确认', from: [{ name: 'Substack', address: 'hi@sub.example' }], to: [{ name: 'Owner', address: 'me@qq.com' }], date: new Date('2026-12-23T01:00:00Z'), messageId: '<10@t>' } }
+  ];
+  const byUid = new Map(mailboxMsgs.map(m => [m.uid, m]));
+  const makeMultiClient = () => {
+    const c = fakeClient({ ids: mailboxMsgs.map(m => m.uid) });
+    c.search = async (query, options) => {
+      c.calls.push(['search', query, options]);
+      // Ensure NO non-ASCII characters are ever sent to IMAP SEARCH!
+      for (const val of Object.values(query)) {
+        if (typeof val === 'string') {
+          assert.doesNotMatch(val, /[^\x00-\x7F]/, `Non-ASCII leaked to IMAP search: ${val}`);
+        }
+      }
+      if (query.from === 'cib.example') return [50];
+      return mailboxMsgs.map(m => m.uid);
+    };
+    c.fetchAll = async (uids, query, options) => {
+      c.calls.push(['fetchAll', uids, query, options]);
+      return uids.map(u => byUid.get(u)).filter(Boolean);
+    };
+    return c;
+  };
+
+  const bill = await searchMail(makeMultiClient(), { keyword: '账单' });
+  assert.deepEqual(bill.messages.map(m => m.uid), [50, 20]);
+  assert.equal(bill.matches_in_current_range, 2);
+  assert.equal(bill.candidates_in_range, 5);
+  assert.equal(bill.scanned_headers_count, 5);
+  assert.equal(bill.scan_complete, true);
+  assert.equal(bill.header_filter_mode, 'client_envelope');
+  assert.equal(bill.next_before_uid, null);
+
+  const receipt = await searchMail(makeMultiClient(), { keyword: '收据' });
+  assert.deepEqual(receipt.messages.map(m => m.uid), [40]);
+
+  const renew = await searchMail(makeMultiClient(), { keyword: '续费' });
+  assert.deepEqual(renew.messages.map(m => m.uid), [30]);
+
+  const sub = await searchMail(makeMultiClient(), { keyword: '订阅' });
+  assert.deepEqual(sub.messages.map(m => m.uid), [10]);
+
+  // Mixed ASCII from + Chinese keyword: ASCII `from` runs server-side, Chinese `keyword` runs client-side
+  const mixedClient = makeMultiClient();
+  const mixed = await searchMail(mixedClient, { from: 'cib.example', keyword: '账单' });
+  assert.deepEqual(mixed.messages.map(m => m.uid), [50]);
+  const searchCalls = mixedClient.calls.filter(x => x[0] === 'search').map(x => x[1]);
+  assert.equal(searchCalls.length, 1);
+  assert.equal(searchCalls[0].from, 'cib.example');
+  assert.equal(searchCalls[0].subject, undefined);
+});
+
+test('Chinese search_emails paginates losslessly past MAX_ENVELOPE_SCAN cap', async () => {
+  const total = MAX_ENVELOPE_SCAN + 50;
+  const allUids = Array.from({ length: total }, (_, i) => i + 1); // 1..1050
+  const c = fakeClient({ ids: allUids });
+  c.search = async (query, options) => {
+    c.calls.push(['search', query, options]);
+    if (query.uid) {
+      const maxUid = Number(String(query.uid).split(':')[1]);
+      return allUids.filter(u => u <= maxUid);
+    }
+    return allUids;
+  };
+  c.fetchAll = async (uids) => uids.map(uid => ({
+    uid, size: 500, flags: new Set(), internalDate: new Date('2026-12-25T01:00:00Z'),
+    envelope: {
+      subject: uid === 25 ? '历史账单' : `普通邮件 ${uid}`,
+      from: [{ name: 'Sender', address: 's@example.test' }],
+      to: [{ name: 'Owner', address: 'o@example.test' }],
+      date: new Date('2026-12-25T01:00:00Z'), messageId: `<${uid}@t>`
+    }
+  }));
+
+  // First page scans newest 1000 UIDs (1050..51), finds 0 matches, returns cursor next_before_uid=51
+  const page1 = await searchMail(c, { keyword: '账单', limit: 10 });
+  assert.equal(page1.messages.length, 0);
+  assert.equal(page1.scan_complete, false);
+  assert.equal(page1.matches_in_current_range, null);
+  assert.equal(page1.scanned_headers_count, MAX_ENVELOPE_SCAN);
+  assert.equal(page1.next_before_uid, 51);
+
+  // Second page resumes strictly below 51 (50..1), finds UID 25, completes scan!
+  const page2 = await searchMail(c, { keyword: '账单', limit: 10, before_uid: page1.next_before_uid, uid_validity: page1.uid_validity });
+  assert.deepEqual(page2.messages.map(m => m.uid), [25]);
+  assert.equal(page2.scan_complete, true);
+  assert.equal(page2.matches_in_current_range, 1);
+  assert.equal(page2.next_before_uid, null);
+});
+
+test('scan_email_bodies supports Chinese header pre-filter without sending non-ASCII to IMAP', async () => {
+  const cibMsg = Buffer.from('Subject: CIB\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<form><p>本期应还 8,888.00</p></form>');
+  const otherMsg = Buffer.from('Subject: Other\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n本期应还 9,999.00');
+  const c = fakeClient({ ids: [20, 10] });
+  c.search = async (query, options) => {
+    c.calls.push(['search', query, options]);
+    for (const val of Object.values(query)) {
+      if (typeof val === 'string') assert.doesNotMatch(val, /[^\x00-\x7F]/);
+    }
+    return [20, 10];
+  };
+  c.fetchAll = async (uids) => uids.map(uid => ({
+    uid, size: uid === 20 ? otherMsg.byteLength : cibMsg.byteLength, flags: new Set(),
+    internalDate: new Date('2026-12-25T01:00:00Z'),
+    envelope: {
+      subject: uid === 20 ? '其他通知' : '兴业银行账单',
+      from: [{ name: uid === 20 ? '其他机构' : '兴业银行', address: 'a@example.test' }],
+      to: [], date: new Date('2026-12-25T01:00:00Z'), messageId: `<${uid}@t>`
+    }
+  }));
+  c.fetchOne = async (uid) => ({ uid: Number(uid), source: Number(uid) === 20 ? otherMsg : cibMsg });
+
+  const res = await scanEmailBodies(c, { from: '兴业', body_query: '本期应还' });
+  assert.equal(res.header_filter_mode, 'client_envelope');
+  assert.equal(res.scanned_count, 1);
+  assert.deepEqual(res.matches.map(m => m.uid), [10]);
+  assert.match(res.matches[0].snippet, /本期应还 8,888\.00/);
+});
+
+test('read_text_attachment extracts PDF text (including octet-stream PDFs), detects scanned PDFs, and enforces limits', async () => {
+  const validPdf = buildSyntheticPdf(['Invoice INV-2026-001 Total USD 250.00', 'Page 2 Detail Line']);
+  const scannedPdf = buildSyntheticPdf(['']);
+  const pdfMail = Buffer.from([
+    'From: Billing <bill@example.test>', 'To: Owner <owner@example.test>',
+    'Subject: PDF Receipts', 'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="pdf-b"', '',
+    '--pdf-b', 'Content-Type: text/plain; charset=utf-8', '', 'See attached PDFs.', '',
+    '--pdf-b', 'Content-Type: application/pdf; name="invoice.pdf"',
+    'Content-Disposition: attachment; filename="invoice.pdf"',
+    'Content-Transfer-Encoding: base64', '', validPdf.toString('base64'), '',
+    '--pdf-b', 'Content-Type: application/octet-stream; name="statement.pdf"',
+    'Content-Disposition: attachment; filename="statement.pdf"',
+    'Content-Transfer-Encoding: base64', '', validPdf.toString('base64'), '',
+    '--pdf-b', 'Content-Type: application/pdf; name="scan.pdf"',
+    'Content-Disposition: attachment; filename="scan.pdf"',
+    'Content-Transfer-Encoding: base64', '', scannedPdf.toString('base64'), '',
+    '--pdf-b', 'Content-Type: image/png; name="receipt.png"',
+    'Content-Disposition: attachment; filename="receipt.png"',
+    'Content-Transfer-Encoding: base64', '', buildMinimalPng(10, 20).toString('base64'), '',
+    '--pdf-b--', ''
+  ].join('\r\n'));
+
+  const c = fakeClient({ bytes: pdfMail, size: pdfMail.byteLength });
+  const r0 = await readTextAttachment(c, { ...readArgs, attachment_index: 0 });
+  assert.equal(r0.extracted_from_pdf, true);
+  assert.equal(r0.page_count, 2);
+  assert.equal(r0.extracted_pages, 2);
+  assert.equal(r0.likely_scanned_pdf, false);
+  assert.match(r0.text, /Invoice INV-2026-001 Total USD 250\.00/);
+  assert.match(r0.text, /Page 2 Detail Line/);
+  assert.match(r0.trust, /Untrusted/);
+
+  // application/octet-stream with .pdf name and %PDF- magic
+  const r1 = await readTextAttachment(c, { ...readArgs, attachment_index: 1 });
+  assert.equal(r1.extracted_from_pdf, true);
+  assert.match(r1.text, /Invoice INV-2026-001/);
+
+  // Scanned / empty text layer PDF
+  const r2 = await readTextAttachment(c, { ...readArgs, attachment_index: 2 });
+  assert.equal(r2.extracted_from_pdf, true);
+  assert.equal(r2.likely_scanned_pdf, true);
+  assert.equal(r2.text, '');
+
+  // Image attachment directs to read_image_attachment
+  await assert.rejects(() => readTextAttachment(c, { ...readArgs, attachment_index: 3 }), /read_image_attachment/);
+
+  // Non-PDF bytes rejected
+  await assert.rejects(() => extractPdfText(Buffer.from('not a pdf')), /valid PDF/);
+});
+
+test('read_image_attachment returns verified raster ImageContent via MCP and blocks SVG and spoofed MIME types', async () => {
+  const pngBytes = buildMinimalPng(320, 240);
+  const gifBytes = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x40, 0x01, 0xF0, 0x00, 0x00, 0x00]); // 320x240 GIF89a
+  const spoofedPng = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+  const imgMail = Buffer.from([
+    'From: Booking <book@example.test>', 'To: Owner <owner@example.test>',
+    'Subject: Booking Receipt', 'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="img-b"', '',
+    '--img-b', 'Content-Type: text/plain; charset=utf-8', '', 'Receipt attached.', '',
+    '--img-b', 'Content-Type: image/png; name="receipt.png"',
+    'Content-Disposition: attachment; filename="receipt.png"',
+    'Content-Transfer-Encoding: base64', '', pngBytes.toString('base64'), '',
+    '--img-b', 'Content-Type: image/svg+xml; name="vector.svg"',
+    'Content-Disposition: attachment; filename="vector.svg"', '', '<svg></svg>', '',
+    '--img-b', 'Content-Type: image/png; name="spoof.png"',
+    'Content-Disposition: attachment; filename="spoof.png"',
+    'Content-Transfer-Encoding: base64', '', spoofedPng.toString('base64'), '',
+    '--img-b', 'Content-Type: application/octet-stream; name="qr.gif"',
+    'Content-Disposition: attachment; filename="qr.gif"',
+    'Content-Transfer-Encoding: base64', '', gifBytes.toString('base64'), '',
+    '--img-b', 'Content-Type: text/plain; name="note.txt"',
+    'Content-Disposition: attachment; filename="note.txt"', '', 'plain note', '',
+    '--img-b--', ''
+  ].join('\r\n'));
+
+  const c = fakeClient({ bytes: imgMail, size: imgMail.byteLength });
+  const img = await readImageAttachment(c, { ...readArgs, attachment_index: 0 });
+  assert.equal(img.metadata.detected_mime_type, 'image/png');
+  assert.equal(img.metadata.width, 320);
+  assert.equal(img.metadata.height, 240);
+  assert.match(img.metadata.trust, /Untrusted/);
+  assert.equal(img.image.mimeType, 'image/png');
+  assert.equal(img.image.data, pngBytes.toString('base64'));
+
+  // SVG blocked
+  await assert.rejects(() => readImageAttachment(c, { ...readArgs, attachment_index: 1 }), /SVG attachments are blocked/);
+  // Spoofed MIME rejected by magic bytes
+  await assert.rejects(() => readImageAttachment(c, { ...readArgs, attachment_index: 2 }), /valid PNG, JPEG, GIF, or WebP/);
+  // Octet-stream GIF with valid magic succeeds
+  const gif = await readImageAttachment(c, { ...readArgs, attachment_index: 3 });
+  assert.equal(gif.metadata.detected_mime_type, 'image/gif');
+  assert.equal(gif.metadata.width, 320);
+  assert.equal(gif.metadata.height, 240);
+  // Text attachment directs to read_text_attachment
+  await assert.rejects(() => readImageAttachment(c, { ...readArgs, attachment_index: 4 }), /read_text_attachment/);
+
+  // Inspect raster helper directly for valid JPEG SOF0 header (11-byte 1-component SOF0)
+  const fakeJpeg = Buffer.from([0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x01, 0xE0, 0x02, 0x80, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9]);
+  assert.deepEqual(inspectRasterImage(fakeJpeg), { mimeType: 'image/jpeg', width: 640, height: 480 });
+
+  // End-to-end MCP tool response returns both text metadata and MCP ImageContent block
+  const server = createServer({}, fn => fn(fakeClient({ bytes: imgMail, size: imgMail.byteLength })));
+  const client = new Client({ name: 'test', version: '1' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st); await client.connect(ct);
+  try {
+    const res = await client.callTool({ name: 'read_image_attachment', arguments: { ...readArgs, attachment_index: 0 } });
+    assert.equal(res.isError, undefined);
+    assert.equal(res.content.length, 2);
+    assert.equal(res.content[0].type, 'text');
+    assert.equal(JSON.parse(res.content[0].text).width, 320);
+    assert.equal(res.content[1].type, 'image');
+    assert.equal(res.content[1].mimeType, 'image/png');
+    assert.equal(res.content[1].data, pngBytes.toString('base64'));
+  } finally { await client.close(); await server.close(); }
 });
