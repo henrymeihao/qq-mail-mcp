@@ -17,11 +17,11 @@
 - **免费层可跑、零运维**：纯无状态 Worker + 仅 1 个 `OAUTH_KV`；无需 VPS、无需购买自定义域名、无需 Durable Objects / D1 / R2、无需配置 Cloudflare Zero Trust。
 - **架构级严格只读**：仅暴露 6 个只读工具，无 SMTP、无发信/删除/移动/标已读路径；每次以 IMAP `EXAMINE` 只读打开文件夹并用 `BODY.PEEK` 读取，**不改变未读状态**。
 - **针对 QQ 邮箱实战痛点专门优化**：
-  - **中文 / 非 ASCII 邮件头精准检索**：自动识别含中文或非 ASCII 字符的 `keyword`/`subject`/`from`/`to` 条件，在客户端基于已解码的 IMAP `ENVELOPE` 元数据分批过滤（规避 `imap.qq.com` 静默忽略 `CHARSET UTF-8` 搜索字面量导致返回全量结果的问题），支持无损翻页。
+  - **中文 / 非 ASCII 邮件头与 `before` 日期区间精准检索**：自动识别含中文/非 ASCII 字符的 `keyword`/`subject`/`from`/`to` 条件及 `before` 截止日期，在客户端基于已解码的 IMAP `INTERNALDATE` 与 `ENVELOPE` 元数据分批过滤（规避 `imap.qq.com` 静默忽略 `CHARSET UTF-8` 搜索字面量以及 `BEFORE` 组合查询返回 0 条的缺陷），支持无损翻页。
   - **银行 HTML 电子账单正文提取优化**：在保持隐藏 CSS/DOM 提示注入防护的同时，保留 `<form>` 包裹和 `font-size:0` 排版容器内显式恢复可见样式的账单表格正文；若 HTML 仅含图片等无可见文本，额外返回不含原文与外链的安全结构诊断（`body_diagnostics`）。
   - **`scan_email_bodies` 无状态按需正文扫描**：解决 QQ IMAP 忽略服务端全文 `TEXT`/`BODY` 检索的限制，先用日期/发件人/主题（含中文）缩圈，再在 Worker 内存中按需扫描最多 20 封邮件正文（严格只读、跳过 >2 MiB 大邮件、随用随丢不落盘）。
   - **文本 / HTML / PDF / 图片附件能力**：`read_text_attachment` 支持 TXT/CSV/ICS/Markdown/JSON（≤256 KiB）、安全清洗的 **HTML 附件**（≤512 KiB）及无密码 **PDF 文本提取**（≤2 MiB、最多 30 页，基于 `unpdf`）；新增 **`read_image_attachment`** 支持经魔数校验的 **PNG/JPEG/GIF/WebP** 图片附件（≤1.5 MiB，按标准 MCP `ImageContent` 返回，严格拦截 SVG 等主动内容）。
-- **端到端实测通过**：已在真实 Cloudflare Workers + ChatGPT 自定义 MCP（OAuth 2.1 + PKCE DCR）+ 真实 QQ 邮箱 IMAP 跑通全链路验收；本地 31/31 单测 + 25/25 workerd OAuth 与限流集成测试 + 0 生产依赖已知漏洞。
+- **端到端实测通过**：已在真实 Cloudflare Workers + ChatGPT 自定义 MCP（OAuth 2.1 + PKCE DCR）+ 真实 QQ 邮箱 IMAP 跑通全链路验收；本地 33/33 单测 + 25/25 workerd OAuth 与限流集成测试 + 0 生产依赖已知漏洞。
 
 ---
 
@@ -163,7 +163,7 @@ Your Cloudflare Worker: qq-mail-mcp
 | 工具 | 用途 |
 | --- | --- |
 | `list_mailboxes` | 列出可选 IMAP 文件夹 |
-| `search_emails` | 按关键词（匹配主题/发件人/收件人头）、发/收件人、主题、日期与未读状态筛选；纯 ASCII 条件由服务端检索，中文/非 ASCII 邮件头条件自动切换为已解码 `ENVELOPE` 客户端分批精准匹配（单次最多扫 1,000 封头并支持 `next_before_uid` 无损翻页） |
+| `search_emails` | 按关键词（匹配主题/发件人/收件人头）、发/收件人、主题、日期与未读状态筛选；纯 ASCII 条件由服务端检索，中文/非 ASCII 邮件头条件与 `before` UTC 截止日期自动在客户端基于已解码 IMAP 元数据分批精准匹配（单页最多扫 2,500 条日期 / 1,000 封头并支持 `next_before_uid` 无损翻页） |
 | `scan_email_bodies` | 无状态按需正文扫描：先按日期/发件人/主题（支持中文头过滤）缩小候选范围，再在内存中只读扫描最多 20 封邮件正文并返回命中片段与 `next_before_uid` 翻批游标（零落盘、不改未读） |
 | `read_email` | 按 `folder` + `uid` + `uid_validity` 读取纯文本正文与附件元数据（不标记已读）；若 HTML 正文提取为空或极短，附带脱敏的 `body_diagnostics` 结构诊断 |
 | `read_text_attachment` | 按附件序号读取小型 TXT/CSV/ICS/Markdown/JSON（≤256 KiB）、HTML 附件（≤512 KiB，安全剥离脚本/样式/外链转纯文本）或无密码 PDF 附件（≤2 MiB、最多 30 页纯文本提取） |
@@ -182,7 +182,7 @@ npm ci
 npm run verify
 ```
 
-- `npm test`：纯合成邮件 fixture / mock IMAP 单元测试（31/31，涵盖 `<form>` 与 `font-size:0` 银行账单 HTML 解析、纯图片邮件安全诊断、中文/非 ASCII 邮件头客户端精准搜索与翻页、PDF 文本提取、位图附件魔数校验与 SVG 拦截、提示注入清洗、GB18030 回退、JSON-RPC 批处理拦截与 IPv6 `/64` 限流归一化）。
+- `npm test`：纯合成邮件 fixture / mock IMAP 单元测试（33/33，涵盖 `<form>` 与 `font-size:0` 银行账单 HTML 解析、纯图片邮件安全诊断、中文/非 ASCII 邮件头与 `before` 截止日期客户端精准搜索与翻页、PDF 文本提取、位图附件魔数校验与 SVG 拦截、提示注入清洗、GB18030 回退、JSON-RPC 批处理拦截与 IPv6 `/64` 限流归一化）。
 - `npm run check`：Wrangler dry-run 打包检查，不在账户创建任何资源。
 - `npm run test:oauth`：在本地 Miniflare/workerd 上运行打包产物，验证 OAuth discovery、RFC 9728 资源元数据、DCR 写 KV 前白名单与长度校验、PKCE、scope、防密钥探测/单次消费授权句柄、`AUTH_EPOCH` 吊销（`/mcp` 401 + refresh 吊销 grant）、以及按 IP/IPv6 `/64`/全局限流（25/25，不接触任何真实邮箱或凭证）。
 

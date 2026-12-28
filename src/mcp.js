@@ -82,7 +82,7 @@ export function createServer(env, runner = fn => withClient(env, fn)) {
   register(
     'search_emails',
     'Search QQ Mail',
-    'Search a named folder (default INBOX) by keyword (matches Subject, From, and To headers; QQ IMAP ignores server-side full-text BODY/TEXT search and non-ASCII UTF-8 SEARCH literals, so Chinese/non-ASCII header queries are filtered client-side against decoded ENVELOPE metadata), subject, sender, recipient, and UTC calendar date range (since is inclusive UTC, before is exclusive UTC). Returns newest UIDs first, metadata only. Defaults to last 90 days. Provide since for older history. Use next_before_uid and uid_validity to paginate; never guess message identifiers. For body-only terms, narrow by date/sender/subject and use scan_email_bodies or read_email.',
+    'Search a named folder (default INBOX) by keyword (matches Subject, From, and To headers; QQ IMAP ignores server-side full-text BODY/TEXT search, non-ASCII UTF-8 SEARCH literals, and combined BEFORE bounds, so Chinese/non-ASCII header queries and before date bounds are filtered client-side against decoded IMAP metadata), subject, sender, recipient, and UTC calendar date range (since is inclusive UTC, before is exclusive UTC). Returns newest UIDs first, metadata only. Defaults to last 90 days. Provide since for older history. Use next_before_uid and uid_validity to paginate; never guess message identifiers. For body-only terms, narrow by date/sender/subject and use scan_email_bodies or read_email.',
     {
       folder,
       keyword: queryField('Keyword matched against Subject, From, and To headers (omit when subject, from, and to are all set).'),

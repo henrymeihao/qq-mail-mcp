@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import {
-  MAX_SOURCE, MAX_ENVELOPE_SCAN, buildSearch, validateFolder, sanitizeText, safeHtmlText,
+  MAX_SOURCE, MAX_ENVELOPE_SCAN, MAX_DATE_SCAN, buildSearch, validateFolder, sanitizeText, safeHtmlText,
   extractPdfText, inspectRasterImage,
   listMailboxes, searchMail, scanEmailBodies, readMail, readTextAttachment, readImageAttachment, withClient
 } from '../src/mail.js';
@@ -848,4 +848,100 @@ test('read_image_attachment returns verified raster ImageContent via MCP and blo
     assert.equal(res.content[1].mimeType, 'image/png');
     assert.equal(res.content[1].data, pngBytes.toString('base64'));
   } finally { await client.close(); await server.close(); }
+});
+
+test('search_emails and scan_email_bodies enforce exclusive UTC before date client-side without sending BEFORE to QQ IMAP', async () => {
+  const msgs = [
+    { uid: 500, size: 800, flags: new Set(), internalDate: new Date('2026-10-15T08:00:00Z'), envelope: { subject: 'Booking Oct', from: [{ name: 'Booking', address: 'b@example.test' }], to: [], date: new Date('2026-10-15T08:00:00Z'), messageId: '<500@t>' } },
+    { uid: 400, size: 800, flags: new Set(), internalDate: new Date('2026-09-29T00:00:00Z'), envelope: { subject: 'Booking Boundary Exclusive', from: [{ name: 'Booking', address: 'b@example.test' }], to: [], date: new Date('2026-09-29T00:00:00Z'), messageId: '<400@t>' } },
+    { uid: 300, size: 800, flags: new Set(), internalDate: new Date('2026-06-27T07:10:55Z'), envelope: { subject: 'Booking.com Receipt', from: [{ name: 'Booking', address: 'b@example.test' }], to: [], date: new Date('2026-06-27T07:10:55Z'), messageId: '<300@t>' } },
+    { uid: 200, size: 800, flags: new Set(), internalDate: new Date('2026-05-10T12:00:00Z'), envelope: { subject: '兴业银行账单 2026年5月', from: [{ name: '兴业银行', address: 'cc@cib.example' }], to: [], date: new Date('2026-05-10T12:00:00Z'), messageId: '<200@t>' } }
+  ];
+  const byUid = new Map(msgs.map(m => [m.uid, m]));
+  const bodies = new Map([
+    [500, Buffer.from('Subject: Oct\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nReceiptCode R-999')],
+    [300, Buffer.from('Subject: Jun\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nReceiptCode R-999')]
+  ]);
+
+  const makeDateClient = () => {
+    const c = fakeClient({ ids: msgs.map(m => m.uid) });
+    c.search = async (query, options) => {
+      c.calls.push(['search', query, options]);
+      assert.equal(query.before, undefined, 'BEFORE must not be sent to QQ IMAP');
+      if (query.subject === 'Booking' || query.from === 'Booking') return [500, 400, 300];
+      if (query.to === 'Booking') return [];
+      return msgs.map(m => m.uid);
+    };
+    c.fetchAll = async (uids, query, options) => {
+      c.calls.push(['fetchAll', uids, query, options]);
+      return uids.map(u => byUid.get(u)).filter(Boolean);
+    };
+    c.fetchOne = async (uid) => ({ uid: Number(uid), source: bodies.get(Number(uid)) });
+    return c;
+  };
+
+  // 1) ASCII keyword + before (reproduces exact Booking.com query)
+  const asciiClient = makeDateClient();
+  const r1 = await searchMail(asciiClient, { keyword: 'Booking', since: '2010-01-01', before: '2026-09-29', limit: 25 });
+  assert.deepEqual(r1.messages.map(m => m.uid), [300]);
+  assert.equal(r1.matches_in_current_range, 1);
+  assert.equal(r1.date_filter_mode, 'client_before');
+  assert.equal(r1.scan_complete, true);
+  assert.equal(r1.next_before_uid, null);
+  // First fetchAll only asks for lightweight { uid, internalDate }, second asks for full envelope on matched UID 300
+  const fetchCalls = asciiClient.calls.filter(x => x[0] === 'fetchAll');
+  assert.equal(fetchCalls[0][2].envelope, undefined);
+  assert.equal(fetchCalls[0][2].internalDate, true);
+  assert.deepEqual(fetchCalls[1][1], [300]);
+  assert.equal(fetchCalls[1][2].envelope, true);
+
+  // 2) Chinese keyword + before (two-stage date filter -> envelope filter)
+  const zhClient = makeDateClient();
+  const r2 = await searchMail(zhClient, { keyword: '账单', since: '2026-01-01', before: '2026-09-29' });
+  assert.deepEqual(r2.messages.map(m => m.uid), [200]);
+  assert.equal(r2.date_filter_mode, 'client_before');
+  assert.equal(r2.header_filter_mode, 'client_envelope');
+  assert.equal(r2.matches_in_current_range, 1);
+  assert.equal(r2.scan_complete, true);
+
+  // 3) scan_email_bodies with before skips newer messages before fetching raw bodies
+  const scanClient = makeDateClient();
+  const r3 = await scanEmailBodies(scanClient, { keyword: 'Booking', since: '2010-01-01', before: '2026-09-29', body_query: 'R-999' });
+  assert.equal(r3.date_filter_mode, 'client_before');
+  assert.equal(r3.scanned_count, 1);
+  assert.deepEqual(r3.matches.map(m => m.uid), [300]);
+});
+
+test('before date filter paginates losslessly past MAX_DATE_SCAN cap', async () => {
+  const total = MAX_DATE_SCAN + 40;
+  const allUids = Array.from({ length: total }, (_, i) => i + 1); // 1..2540
+  const c = fakeClient({ ids: allUids });
+  c.search = async (query) => {
+    assert.equal(query.before, undefined);
+    if (query.uid) {
+      const maxUid = Number(String(query.uid).split(':')[1]);
+      return allUids.filter(u => u <= maxUid);
+    }
+    return allUids;
+  };
+  c.fetchAll = async (uids) => uids.map(uid => ({
+    uid, size: 500, flags: new Set(),
+    internalDate: uid === 20 ? new Date('2025-06-01T00:00:00Z') : new Date('2026-11-01T00:00:00Z'),
+    envelope: { subject: `Msg ${uid}`, from: [], to: [], date: new Date('2025-06-01T00:00:00Z'), messageId: `<${uid}@t>` }
+  }));
+
+  // Page 1 scans newest 2500 UIDs (2540..41), all newer than before, returns cursor next_before_uid=41
+  const p1 = await searchMail(c, { since: '2020-01-01', before: '2026-01-01', limit: 10 });
+  assert.equal(p1.messages.length, 0);
+  assert.equal(p1.scan_complete, false);
+  assert.equal(p1.matches_in_current_range, null);
+  assert.equal(p1.scanned_dates_count, MAX_DATE_SCAN);
+  assert.equal(p1.next_before_uid, 41);
+
+  // Page 2 resumes at 40..1 and finds UID 20
+  const p2 = await searchMail(c, { since: '2020-01-01', before: '2026-01-01', limit: 10, before_uid: p1.next_before_uid, uid_validity: p1.uid_validity });
+  assert.deepEqual(p2.messages.map(m => m.uid), [20]);
+  assert.equal(p2.scan_complete, true);
+  assert.equal(p2.matches_in_current_range, 1);
+  assert.equal(p2.next_before_uid, null);
 });

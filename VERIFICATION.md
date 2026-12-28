@@ -7,19 +7,28 @@
   - Removed `<form>` from `DROP_TAGS` (keeping interactive form controls `textarea`, `select`, `option`, `button` dropped) so bank HTML e-statements wrapped in `<form>` containers no longer extract as 0 characters.
   - Replaced blanket subtree pruning on inheritable CSS properties (`font-size:0`, `line-height:0`, `color:transparent`, `visibility:hidden`, `text-indent`) with CSS-cascade-aware per-node inheritance tracking (supporting inline style overrides, legacy `<font>` attributes, bounded linear `<style>` rule scanning, and HTML quirks-mode `<table>` resets) and fixed zero-dimension `overflow-x`/`overflow-y` axis matching, while keeping hidden CSS/DOM prompt-injection vectors blocked.
   - Added privacy-safe structural `body_diagnostics` (counts & static notes only, never raw HTML or URLs) to `read_email` when an HTML body yields empty or sparse text.
-- **Chinese / non-ASCII header search fix**:
+- **Chinese / non-ASCII header search & `before` date-filter fix**:
   - Detected non-ASCII terms in `keyword`, `subject`, `from`, and `to` for both `search_emails` and `scan_email_bodies` so non-ASCII `CHARSET UTF-8` literals are never sent to `imap.qq.com` (which silently ignores them and returns every message in the date range).
-  - Kept pure-ASCII criteria on server-side `UID SEARCH` while matching non-ASCII criteria client-side in memory against decoded IMAP `ENVELOPE` headers in bounded batches (250/batch, up to 1,000 headers/page) with lossless `next_before_uid` pagination and explicit `header_filter_mode: "client_envelope"` metadata.
+  - Moved exclusive UTC `before` date filtering client-side against lightweight IMAP `INTERNALDATE` batches (500/batch, up to 2,500 dates/page, `date_filter_mode: "client_before"`) because live QQ Mail IMAP testing showed combined `BEFORE` + `SINCE`/header queries returning 0 results.
+  - Kept pure-ASCII criteria plus `SINCE`/`UNSEEN`/`UID` on server-side `UID SEARCH`, while matching non-ASCII criteria client-side in memory against decoded IMAP `ENVELOPE` headers in bounded batches (250/batch, up to 1,000 headers/page) with lossless `next_before_uid` pagination and explicit `header_filter_mode: "client_envelope"` metadata.
 - **PDF text extraction & raster image attachment support**:
   - Extended `read_text_attachment` with serverless PDF text extraction via `unpdf@3.1.0` (`application/pdf` and magic-verified `.pdf` `application/octet-stream`, ≤2 MiB, ≤30 pages, `verbosity: 0`, `isEvalSupported: false`, `useWasm: false`, `disableFontFace: true`, sanitized text, scanned-PDF & password-protected PDF detection).
   - Added 6th strictly read-only tool `read_image_attachment` supporting magic-byte-verified `PNG`, `JPEG`, `GIF`, and `WebP` attachments (≤1.5 MiB) with parsed header dimensions and standard MCP `ImageContent` blocks, explicitly blocking `image/svg+xml` and MIME spoofing.
 
 ### Automated checks
-- `npm test`: 31/31 passed.
-- `npm run check`: Wrangler 4.177.0 deployment dry-run passed (~5,979 KiB / ~1,378 KiB gzip, well under Cloudflare Workers 3 MiB free-tier gzip cap).
+- `npm test`: 33/33 passed.
+- `npm run check`: Wrangler 4.177.0 deployment dry-run passed (~5,983 KiB / ~1,379 KiB gzip, well under Cloudflare Workers 3 MiB free-tier gzip cap).
 - `npm run test:oauth`: 25/25 passed in local `workerd` / Miniflare (verifying `/health` v0.3.0 and 6 read-only tools exposed, plus all OAuth 2.1, revocation, and rate-limit checks).
 - `workerd` Miniflare PDF smoke check: verified `unpdf` extracts text cleanly inside `workerd` with `nodejs_compat` + `global_fetch_strictly_public`.
 - `npm audit --omit=dev --registry=https://registry.npmjs.org/`: 0 known vulnerabilities.
+
+### Live end-to-end checks in ChatGPT (sanitized)
+- Refreshed QQ Mail MCP connector tools in ChatGPT without re-authentication; all 6 read-only tools visible (`list_mailboxes`, `search_emails`, `scan_email_bodies`, `read_email`, `read_text_attachment`, `read_image_attachment`).
+- Chinese `search_emails` (90-day INBOX, 322 candidates, `header_filter_mode: "client_envelope"`, `scan_complete: true`): distinct accurate counts per Chinese keyword instead of identical full-range counts.
+- Bank HTML e-statement `read_email` (`text/html`): recovered from 0 chars in v0.2.0 to full structured statement text (3,378 chars, `body_truncated: false`).
+- Raster image `read_image_attachment`: verified PNG dimensions (`300x50`) and confirmed ChatGPT Vision visually rendered the MCP `ImageContent` block.
+- PDF `read_text_attachment`: verified real PDF receipt extraction (`extracted_from_pdf: true`, 1 page, 369 chars).
+- Combined `keyword` + `since` + `before` date-filter live verification: confirmed client-side `before` filtering returns expected historical matches where QQ IMAP server-side `BEFORE` previously returned 0.
 
 ## v0.2.0 (Security & MCP Hardening) — 2026-12-26
 
