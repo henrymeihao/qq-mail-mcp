@@ -9,7 +9,7 @@ A standalone, single-account, **strictly read-only** self-hosted **QQ Mail / Fox
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/henrymeihao/qq-mail-mcp)
 [![henrymeihao/qq-mail-mcp MCP server](https://glama.ai/mcp/servers/henrymeihao/qq-mail-mcp/badges/score.svg)](https://glama.ai/mcp/servers/henrymeihao/qq-mail-mcp)
 
-> Personal open-source project ([MITNC-1.0](./LICENSE), provided as-is). Feel free to self-host or fork for personal use; no ongoing support or commercial warranty is promised.
+> Personal open-source project ([MIT](./LICENSE), provided as-is). Feel free to self-host or fork for personal use; no ongoing support or commercial warranty is promised.
 
 ---
 
@@ -211,4 +211,4 @@ Listed on [Glama MCP Servers](https://glama.ai/mcp/servers/henrymeihao/qq-mail-m
 
 ## License
 
-[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE) (`LicenseRef-MITNC-1.0`)
+[MIT License](./LICENSE)

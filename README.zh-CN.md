@@ -7,7 +7,7 @@
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/henrymeihao/qq-mail-mcp)
 [![henrymeihao/qq-mail-mcp MCP server](https://glama.ai/mcp/servers/henrymeihao/qq-mail-mcp/badges/score.svg)](https://glama.ai/mcp/servers/henrymeihao/qq-mail-mcp)
 
-> 个人自用开源项目（[MITNC-1.0](./LICENSE)，provided as-is），欢迎自部署与按需修改，不承诺持续答疑或商业级支持。
+> 个人自用开源项目（[MIT](./LICENSE)，provided as-is），欢迎自部署与按需修改，不承诺持续答疑或商业级支持。
 
 ---
 
@@ -212,4 +212,4 @@ npm run verify
 
 ## License
 
-[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE) (`LicenseRef-MITNC-1.0`)
+[MIT License](./LICENSE)
