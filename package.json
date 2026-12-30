@@ -47,6 +47,7 @@
     "dev:local": "wrangler dev -c wrangler.local.jsonc",
     "deploy": "wrangler deploy",
     "deploy:local": "wrangler deploy -c wrangler.local.jsonc",
+    "start:stdio": "node src/stdio.js",
     "test:oauth": "node scripts/test-oauth.mjs",
     "verify": "npm test && npm run check && npm run test:oauth"
   },
